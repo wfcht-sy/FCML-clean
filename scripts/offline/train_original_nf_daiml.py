@@ -34,8 +34,8 @@ class DAIMLDataset(Dataset):
             raise FileNotFoundError(
                 f"\n[ERROR] No 'processed_train_*wind.csv' files found in: {processed_dir}\n"
                 f"  The processed_data directory must contain pre-processed training CSVs.\n"
-                f"  Solution: Copy from testmodel1:\n"
-                f"    cp -r ~/testmodel1/testmodel/processed_data ~/FCML/processed_data\n"
+                f"  Rebuild them with: bash scripts/extract_logs.sh\n"
+                f"  then: python scripts/missions/mission_collect.py\n"
                 f"  Or run the preprocessing pipeline first."
             )
 

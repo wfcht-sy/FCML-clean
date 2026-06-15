@@ -40,12 +40,8 @@ if [[ "$response" =~ ^([yY][eE][sS]|[yY])$ ]]; then
         conda env create -f "$PROJECT_DIR/environment.yml"
     fi
 
-    log "Python environment prepared. (Please note you need to manually install PyTorch according to your Hardware, see README)."
-    
-    log "Pulling large dataset files via Git LFS..."
-    cd "$PROJECT_DIR"
-    git lfs pull
-    
+    log "Python environment prepared. (Please note you need to manually install PyTorch according to your hardware, see README)."
+
     log "Environment setup completed."
 else
     log "Environment setup skipped."
