@@ -1,0 +1,32 @@
+﻿# Python caches
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Editor settings
+.vscode/
+
+# Notebook checkpoints
+.ipynb_checkpoints/
+
+# Generated outputs that should not be committed
+processed_data/
+dtw_triplets_data/
+eval_results/
+table_results/
+tsne_results/
+raw_logs/**/*.csv
+
+# Logs and OS files
+*.log
+*.out
+.DS_Store
+Thumbs.db
+
+# Misc
+*.env
