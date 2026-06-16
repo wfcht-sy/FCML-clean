@@ -2,7 +2,7 @@
 
 ![Python](https://img.shields.io/badge/Python-3.9-blue)
 ![Platform](https://img.shields.io/badge/Platform-Ubuntu_20.04%20%7C%2022.04-orange)
-![PX4](https://img.shields.io/badge/PX4-Autopilot-1.13+-green)
+![PX4](https://img.shields.io/badge/PX4-main%402fd4150-green)
 
 FCML is a flight-control research codebase for learning disturbance-aware control policies, comparing them against classical baselines, and visualizing performance under simulated wind disturbances.
 
@@ -23,10 +23,20 @@ flowchart LR
 **System Requirements & Tools:**
 - **OS**: Ubuntu 20.04 / 22.04 LTS
 - **Python**: Python 3.9
-- **Flight Controller Simulation**: PX4-Autopilot (version >= 1.13) and Gazebo 11
+- **Flight Controller Simulation**: PX4-Autopilot `main@2fd4150b389b0bac3812d577be0db70b3360587f` (`v1.15.0-beta1-623-g2fd4150b38`) and Gazebo 11
 - **Git**: standard Git is sufficient; this clean repo does **not** use Git LFS
 
 **Note:** The provided installation scripts are intended to be run on clean Ubuntu LTS installations to prevent conflicts.
+
+**Reference PX4 revision used in the experiments:**
+
+```bash
+git describe --always --tags
+# v1.15.0-beta1-623-g2fd4150b38
+
+git log -1 --oneline
+# 2fd4150b38 differential: Add stabilized and position mode (#23669)
+```
 
 ## Automated Setup Scripts
 
@@ -57,6 +67,19 @@ conda activate fcml
 ```bash
 bash install_px4.sh
 ```
+
+The installer checks out the exact PX4 commit used in the FCML experiments:
+
+```bash
+cd ~/PX4-Autopilot
+git describe --always --tags
+git rev-parse HEAD
+```
+
+Expected values:
+
+- `git describe --always --tags`: `v1.15.0-beta1-623-g2fd4150b38`
+- `git rev-parse HEAD`: `2fd4150b389b0bac3812d577be0db70b3360587f`
 
 ## Manual Dependency Installation
 
@@ -156,6 +179,8 @@ FCML-clean
 
 ## Quick Start (Evaluations & Training)
 
+Before running evaluations, make sure your PX4 checkout matches the reference revision above.
+
 1. **Backbone Ablation & Training Curves**
 
    ```bash
@@ -244,6 +269,11 @@ Common mission-level helpers:
 - `scripts/missions/mission_collect.py`
 - `scripts/set_wind.sh`
 
+All online evaluation scripts assume `PX4_DIR` points to a PX4 checkout compatible with:
+
+- commit: `2fd4150b389b0bac3812d577be0db70b3360587f`
+- describe: `v1.15.0-beta1-623-g2fd4150b38`
+
 ## Experiment Guide
 
 The main public experiments are organized as follows:
@@ -314,4 +344,5 @@ Representative outputs include:
 - This repository does not use Git LFS.
 - Large derived CSVs and logs should be recreated locally when needed.
 - `PX4_DIR` can be overridden if PX4 is installed outside the default path.
+- `install_px4.sh` installs the exact PX4 revision used in the current FCML experiments rather than tracking the latest upstream stable release.
 - Public readers should treat `checkpoints/` and `raw_logs/` as the authoritative inputs for reproducing the experiments.
