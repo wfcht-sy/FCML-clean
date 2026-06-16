@@ -2,37 +2,31 @@
 
 ![Python](https://img.shields.io/badge/Python-3.9-blue)
 ![Platform](https://img.shields.io/badge/Platform-Ubuntu_20.04%20%7C%2022.04-orange)
-![PX4](https://img.shields.io/badge/PX4-main%402fd4150-green)
+![PX4](https://img.shields.io/badge/PX4-v1.15.0-beta1-623-g2fd4150-green)
 
 FCML is a flight-control research codebase for learning disturbance-aware control policies, comparing them against classical baselines, and visualizing performance under simulated wind disturbances.
 
-## Pipeline Overview
+## Step-by-Step Reproduction
 
-| Stage | What to do | Main outputs |
-|---|---|---|
-| 1 | Set up Ubuntu, Conda, PX4, and Gazebo | Ready-to-run environment |
-| 2 | Collect raw flight logs from PX4 simulations | `raw_logs/*.ulg` |
-| 3 | Extract and preprocess logs locally | `processed_data/*.csv` |
-| 4 | Build DTW triplets for training | `dtw_triplets_data/*.csv` |
-| 5 | Train FCML and baselines | `checkpoints/*.pth`, `training_results/` |
-| 6 | Run online mission evaluation | `eval_results/*.csv` |
-| 7 | Generate figures and tables | `figures/`, `table_results/` |
+Run all commands from the repository root unless noted otherwise.
 
-## What To Run First
+After `setup_env.sh`, install the PyTorch build that matches your CUDA or CPU environment before starting training or online evaluation.
 
-1. Install system dependencies.
-2. Install the Python environment.
-3. Install PX4 and pin it to the reference commit below.
-4. Rebuild local data from `raw_logs/`.
-5. Train the models.
-6. Run evaluation and plotting.
+| Step | What to run | What it does | Main output |
+|---|---|---|---|
+| 1 | `bash setup_system.sh`<br>`bash setup_env.sh` | Install Ubuntu dependencies and create the Conda environment | Ready-to-run Python environment |
+| 2 | `bash install_px4.sh` | Install PX4 and pin it to the experiment revision | PX4-Autopilot `v1.15.0-beta1-623-g2fd4150b38` |
+| 3 | `bash scripts/extract_logs.sh`<br>`python3 scripts/missions/mission_collect.py`<br>`python3 scripts/alignment/generate_dtw_triplets.py` | Rebuild the local training data from raw logs | `processed_data/`, `dtw_triplets_data/` |
+| 4 | `python3 scripts/offline/train_offline_lightning.py`<br>`python3 scripts/offline/train_original_nf_daiml.py` | Train FCML and the Neural-Fly / DAIML baseline | `checkpoints/*.pth`, `training_results/` |
+| 5 | `bash scripts/run_evaluations_mission.sh`<br>`bash scripts/run_notriplet_eval.sh`<br>`bash baseline_test/run_mission_baseline.sh`<br>`bash baseline_test/run_baseline_only.sh` | Regenerate the online evaluation logs | `eval_results/*.csv` |
+| 6 | `python3 scripts/evaluation/plot_comparison_mission.py`<br>`python3 scripts/evaluation/compare_online_triplet_vs_mse.py`<br>`python3 scripts/evaluation/export_rmse_table.py`<br>`python3 scripts/evaluation/plot_backbone_ablation.py`<br>`python3 scripts/evaluation/plot_tsne_astar.py`<br>`python3 scripts/evaluation/simulate_Ki_sweep.py`<br>`python3 scripts/evaluation/plot_Ki_sweep.py`<br>`python3 scripts/evaluation/plot_training_curve.py`<br>`python3 scripts/evaluation/plot_fast_verify.py` | Generate figures and tables | `figures/`, `table_results/` |
 
 ## Environment
 
 - Ubuntu 20.04 / 22.04 LTS
 - Python 3.9
-- PX4-Autopilot `main@2fd4150b389b0bac3812d577be0db70b3360587f` (`v1.15.0-beta1-623-g2fd4150b38`)
 - Gazebo 11
+- PX4-Autopilot `main@2fd4150b389b0bac3812d577be0db70b3360587f`
 - Git only, no Git LFS
 
 Reference PX4 revision:
@@ -44,117 +38,110 @@ git log -1 --oneline
 # 2fd4150b38 differential: Add stabilized and position mode (#23669)
 ```
 
-## Setup
+## Repository Layout
 
-```bash
-bash setup_system.sh
-bash setup_env.sh
-bash install_px4.sh
+```text
+FCML-clean
+|-- config.py                           # Global paths, experiment settings, and PX4 checkout discovery
+|-- environment.yml                     # Conda environment specification
+|-- setup_system.sh                     # Install Ubuntu system-level dependencies
+|-- setup_env.sh                        # Create and configure the Conda environment
+|-- install_px4.sh                      # Install PX4 v1.15.0-beta1 at commit 2fd4150b...
+|-- docs/
+|   \-- online_control_architecture.md  # Online control pipeline overview
+|
+|-- raw_logs/                           # [data] raw .ulg flight logs
+|-- processed_data/                     # [data] extracted flight-state CSVs
+|-- dtw_triplets_data/                  # [data] DTW triplet samples for metric learning
+|-- checkpoints/                        # [data] trained model weights used for evaluation
+|-- eval_results/                       # [data] curated online evaluation CSVs and Ki sweep JSON
+|-- figures/                            # [output] generated plots and figures
+|-- table_results/                      # [output] exported CSVs used in paper tables
+|-- training_results/                   # [output] offline training logs and ablation artifacts
+|-- tsne_checkpoints/                   # [output] checkpoints used by t-SNE training
+|-- tsne_results/                       # [output] exported t-SNE embeddings and metadata
+|
+|-- baseline_test/
+|   |-- baseline_flight_30s.py          # Short direct-control baseline
+|   |-- baseline_mission_flight.py      # Baseline mission controller
+|   |-- plot_baseline_only.py           # Plot baseline-only results
+|   |-- run_baseline_only.sh            # Run the 30 s baseline evaluation
+|   |-- run_mission_baseline.sh         # Run mission baseline evaluation
+|   \-- run_mission_eval_and_plot.sh    # Run baseline evaluation and plotting
+|
+\-- scripts/
+    |-- extract_logs.sh                 # Batch extract CSV topics from .ulg logs
+    |-- auto_collect_split.sh           # Collect and split raw logs from PX4 SITL missions
+    |-- run_evaluations_mission.sh      # Run 5-controller online mission comparison
+    |-- run_notriplet_eval.sh           # Run the NoTriplet online ablation
+    |-- run_quick_test.sh               # Run a fast smoke test under one wind setting
+    |-- set_wind.sh                     # Set Gazebo wind parameters
+    |-- alignment/
+    |   \-- generate_dtw_triplets.py    # Build the DTW triplet training set
+    |-- evaluation/
+    |   |-- compare_online_triplet_vs_mse.py  # Compare Triplet vs MSE
+    |   |-- export_rmse_table.py              # Export RMSE summary tables
+    |   |-- plot_backbone_ablation.py         # Plot backbone ablation figures
+    |   |-- plot_comparison_mission.py        # Plot online mission comparison results
+    |   |-- plot_fast_verify.py               # Plot fast verification results
+    |   |-- plot_Ki_sweep.py                  # Plot Ki sweep results
+    |   |-- plot_training_curve.py            # Plot offline convergence curves
+    |   |-- plot_tsne_astar.py                # Plot t-SNE evolution
+    |   \-- simulate_Ki_sweep.py              # Run Ki sweep simulation
+    |-- missions/
+    |   |-- kinematic_smoother.py             # Motion smoothing utilities
+    |   |-- mission_collect.py                # Convert extracted logs into processed CSVs
+    |   |-- mission_fly_random.py             # Random wind disturbance mission
+    |   |-- mission_fly_single.py             # Single-condition mission
+    |   |-- online_mission_compare.py         # Multi-controller online comparison
+    |   |-- online_mission_fast_verify.py     # Fast verification mission
+    |   \-- virtual_navigator.py              # Mission navigation helpers
+    |-- offline/
+    |   |-- models.py                         # Model definitions
+    |   |-- run_ablations.py                  # Batch offline ablation runner
+    |   |-- run_backbone_ablation.py          # Backbone/loss ablation runner
+    |   |-- train_offline_lightning.py        # Main FCML training entrypoint
+    |   |-- train_offline_tsne.py             # Train t-SNE feature export model
+    |   \-- train_original_nf_daiml.py        # Train Neural-Fly / DAIML baseline
+    \-- tests/
+        |-- test_model_load.py                # Sanity check for model loading
+        \-- test_refactor.py                  # Regression tests for refactors
 ```
 
-Then install PyTorch manually for your hardware and verify that `PX4_DIR` points to the correct PX4 checkout.
+## Evaluation Reference Data
 
-## Data Rebuild
+`eval_results/` is committed on purpose so the public repo includes a compact reference set for the main plots and tables.
 
-The repository keeps only raw logs and curated evaluation logs. Rebuild everything else locally in this order:
+- It was generated by `scripts/run_evaluations_mission.sh`, `scripts/run_notriplet_eval.sh`, and the baseline mission scripts.
+- The curated set is about 45 MB.
+- The committed files are `eval_data_VirtualMission_*.csv` and `Ki_sweep_results.json`.
 
-| Step | Script | Purpose | Input | Output |
-|---|---|---|---|---|
-| 1 | `scripts/extract_logs.sh` | Extract ULog topics | `raw_logs/*.ulg` | topic CSVs beside each log |
-| 2 | `scripts/missions/mission_collect.py` | Convert extracted logs into processed CSVs | extracted topic CSVs | `processed_data/` |
-| 3 | `scripts/alignment/generate_dtw_triplets.py` | Build DTW pairs/triplets | `processed_data/` | `dtw_triplets_data/` |
-| 4 | `scripts/offline/train_offline_lightning.py` | Train FCML | `dtw_triplets_data/` | `checkpoints/best_model.pth` |
-| 5 | `scripts/offline/train_original_nf_daiml.py` | Train Neural-Fly baseline | `processed_data/` | `checkpoints/neural_fly_daiml_best.pth` |
+## Paths and Configuration
 
-## Directory Guide
+`config.py` resolves every internal path relative to the directory that contains `config.py`, so you can unzip the repository anywhere and still run the scripts.
 
-### Code
-
-- `config.py`: central path definition; `PROJECT_ROOT` is the directory that contains `config.py`.
-- `install_px4.sh`: installs PX4 and checks out the experiment commit.
-- `setup_system.sh`: installs OS packages.
-- `setup_env.sh`: builds the Conda environment.
-- `scripts/extract_logs.sh`: converts `.ulg` files to CSV topic logs.
-- `scripts/auto_collect_split.sh`: runs training/test collection and archives logs.
-- `scripts/set_wind.sh`: sets Gazebo wind fields.
-- `scripts/run_evaluations_mission.sh`: runs the full online comparison sweep.
-- `scripts/run_notriplet_eval.sh`: runs the NoTriplet online ablation.
-- `scripts/run_quick_test.sh`: quick 35wind smoke test.
-
-### Processing
-
-- `scripts/missions/mission_collect.py`: rebuilds processed 50 Hz training CSVs.
-- `scripts/alignment/generate_dtw_triplets.py`: creates DTW triplet training data.
-- `scripts/offline/train_offline_lightning.py`: trains the FCML model.
-- `scripts/offline/run_backbone_ablation.py`: trains the backbone/loss ablation suite.
-- `scripts/offline/run_ablations.py`: runs the broader offline ablation pipeline.
-- `scripts/offline/train_original_nf_daiml.py`: trains the Neural-Fly / DAIML baseline.
-
-### Online Evaluation
-
-- `scripts/missions/online_mission_compare.py`: runs the 5-controller virtual mission evaluation.
-- `scripts/missions/online_mission_fast_verify.py`: runs the fast verification evaluation.
-- `baseline_test/baseline_mission_flight.py`: baseline mission controller.
-- `baseline_test/baseline_flight_30s.py`: baseline direct-attitude controller.
-
-### Plotting and Analysis
-
-- `scripts/evaluation/plot_comparison_mission.py`: main mission comparison figures.
-- `scripts/evaluation/compare_online_triplet_vs_mse.py`: FCML vs NoTriplet comparison.
-- `scripts/evaluation/export_rmse_table.py`: extracts the RMSE table.
-- `scripts/evaluation/plot_backbone_ablation.py`: backbone ablation figure.
-- `scripts/evaluation/plot_tsne_astar.py`: t-SNE visualization.
-- `scripts/evaluation/plot_Ki_sweep.py`: Ki sweep plot.
-- `scripts/evaluation/simulate_Ki_sweep.py`: computes Ki sweep metrics.
-- `scripts/evaluation/plot_training_curve.py`: training curve plot.
-- `scripts/evaluation/plot_fast_verify.py`: fast verification plot.
-
-## Config Path Rule
-
-`config.py` always resolves paths relative to the directory that contains `config.py`, so you can unzip the repository anywhere and still run the scripts.
-
-If you move `PX4-Autopilot` elsewhere, set:
+- If PX4 is not located at `~/PX4-Autopilot`, set `PX4_DIR` manually:
 
 ```bash
 export PX4_DIR=/your/path/to/PX4-Autopilot
 ```
 
-## Evaluation Logs
-
-The `eval_results/` folder contains curated reference logs for the public repository.
-
-- These files are generated by `scripts/missions/online_mission_compare.py` and the baseline mission scripts.
-- The included set is about 45 MB and supports the main plots and tables.
-- The important file types are:
-  - `eval_data_VirtualMission_*.csv`
-  - `Ki_sweep_results.json`
+- All commands above assume the current working directory is the repository root.
+- `scripts/*` wrappers resolve their own paths, so they remain runnable even if you launch them from a shell that started elsewhere.
 
 ## Experiments
 
 | Experiment | Script |
 |---|---|
-| Backbone ablation | `python scripts/offline/run_backbone_ablation.py` |
-| t-SNE evolution | `python scripts/evaluation/plot_tsne_astar.py` |
-| Mission comparison | `python scripts/evaluation/plot_comparison_mission.py` |
-| Triplet vs MSE | `python scripts/evaluation/compare_online_triplet_vs_mse.py` |
-| Ki sweep | `python scripts/evaluation/simulate_Ki_sweep.py` then `python scripts/evaluation/plot_Ki_sweep.py` |
-| RMSE table | `python scripts/evaluation/export_rmse_table.py` |
-
-## Recommended Order
-
-1. `bash setup_system.sh`
-2. `bash setup_env.sh`
-3. `bash install_px4.sh`
-4. `bash scripts/extract_logs.sh`
-5. `python scripts/missions/mission_collect.py`
-6. `python scripts/alignment/generate_dtw_triplets.py`
-7. `python scripts/offline/train_offline_lightning.py`
-8. `bash scripts/run_evaluations_mission.sh`
-9. `python scripts/evaluation/plot_comparison_mission.py`
+| Backbone ablation | `python3 scripts/offline/run_backbone_ablation.py` |
+| t-SNE evolution | `python3 scripts/evaluation/plot_tsne_astar.py` |
+| Mission comparison | `python3 scripts/evaluation/plot_comparison_mission.py` |
+| Triplet vs MSE | `python3 scripts/evaluation/compare_online_triplet_vs_mse.py` |
+| Ki sweep | `python3 scripts/evaluation/simulate_Ki_sweep.py` then `python3 scripts/evaluation/plot_Ki_sweep.py` |
+| RMSE table | `python3 scripts/evaluation/export_rmse_table.py` |
 
 ## Notes
 
 - `install_px4.sh` pins PX4 to the exact experiment commit.
 - `NF_MODEL_PATH` points to `checkpoints/neural_fly_daiml_best.pth`.
 - The repository does not use Git LFS.
-- If you relocate the repository, no code change is needed because all internal paths are rooted at `config.py`.
