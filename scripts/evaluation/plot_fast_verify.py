@@ -1,13 +1,14 @@
 import os
+import sys
 import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
 
-EVAL_RESULTS_DIR = "eval_results"
-FIGURES_DIR = "figures"
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..')))
+from config import EVAL_RESULTS_DIR, FIGURES_DIR
 
 CONTROLLERS = ['Baseline', 'INDI', 'L1', 'Neural-Fly', 'FCML']
-WIND = '100wind' # 12.1m/s
+WIND = '100wind'  # 12.1m/s
 
 STYLE = {
     'Baseline':   dict(color='#1f77b4', linestyle='-',   linewidth=1.2, alpha=0.8),
@@ -17,7 +18,9 @@ STYLE = {
     'FCML':       dict(color='#2ca02c', linestyle='-',   linewidth=1.2, alpha=0.8),
 }
 
-for axis, force_col in zip(['x', 'y', 'z'], ['f_ext_x', 'f_ext_y', 'f_ext_z']):
+os.makedirs(FIGURES_DIR, exist_ok=True)
+
+for axis, force_col in zip(['x', 'y', 'z'], ['f_true_x', 'f_true_y', 'f_true_z']):
     fig, axes = plt.subplots(1, len(CONTROLLERS), figsize=(15, 3), sharey=True)
     
     for i, controller in enumerate(CONTROLLERS):

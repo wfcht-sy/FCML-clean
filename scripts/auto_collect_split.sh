@@ -2,6 +2,8 @@
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+MISSION_DIR="$PROJECT_ROOT/scripts/missions"
+WIND_SCRIPT="$PROJECT_ROOT/scripts/set_wind.sh"
 
 # ================= Configuration =================
 # Training set: random spline trajectories + 0-50 level static winds
@@ -189,10 +191,12 @@ run_collection() {
         sleep 5
 
         # 3. Run flight script
+        env LD_LIBRARY_PATH="" bash "$WIND_SCRIPT" "${WIND_ARGS[@]}"
+
         if [ "$type" == "train" ]; then
-            python3 $script --wind "${WIND_ARGS[@]}" $extra_arg
+            python3 "$MISSION_DIR/$script" --wind "${WIND_ARGS[@]}" $extra_arg
         else
-            python3 $script "${WIND_ARGS[@]}"
+            python3 "$MISSION_DIR/$script" "${WIND_ARGS[@]}"
         fi
 
         # 4. Archive and rename logs

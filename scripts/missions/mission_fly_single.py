@@ -12,6 +12,9 @@ from typing import Tuple
 from mavsdk import System
 from mavsdk.offboard import OffboardError, PositionNedYaw
 
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+WIND_SCRIPT = os.path.abspath(os.path.join(SCRIPT_DIR, '..', 'set_wind.sh'))
+
 FLIGHT_DURATION_SEC = 90
 CENTER_ALTITUDE_METERS = -1.5
 
@@ -38,7 +41,7 @@ async def execute_flight_mission(wind_parameters: list) -> None:
         if health.is_global_position_ok and health.is_home_position_ok: break
         await asyncio.sleep(2)
 
-    subprocess.run(["bash", "./set_wind.sh"] + wind_parameters, check=False)
+    subprocess.run(["bash", WIND_SCRIPT] + wind_parameters, check=False)
 
     print("  [System] Arming and taking off...")
     try: await drone.action.arm()

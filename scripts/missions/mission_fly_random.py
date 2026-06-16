@@ -14,6 +14,9 @@ import numpy as np
 from mavsdk import System
 from mavsdk.offboard import OffboardError, PositionNedYaw
 
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+WIND_SCRIPT = os.path.abspath(os.path.join(SCRIPT_DIR, '..', 'set_wind.sh'))
+
 FLIGHT_DURATION_SEC = 150
 CONTROL_UPDATE_RATE_HZ = 50
 BOUNDARY_LIMITS = {'x_min': -1.5, 'x_max': 1.5, 'y_min': -1.0, 'y_max': 1.0, 'z_min': -2.5, 'z_max': -1.0}
@@ -62,7 +65,7 @@ async def execute_flight_mission(wind_parameters: list, random_seed: int) -> Non
         if health.is_global_position_ok and health.is_home_position_ok: break
         await asyncio.sleep(1)
 
-    subprocess.run(["bash", "./set_wind.sh"] + wind_parameters, check=False)
+    subprocess.run(["bash", WIND_SCRIPT] + wind_parameters, check=False)
 
     print("  [System] Arming and taking off...")
     try: await drone.action.arm()

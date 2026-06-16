@@ -17,10 +17,15 @@ env/
 # Generated outputs that should not be committed
 processed_data/
 dtw_triplets_data/
-eval_results/
 table_results/
 tsne_results/
 raw_logs/**/*.csv
+
+# Keep curated evaluation reference logs, ignore all other evaluation artifacts
+eval_results/*
+!eval_results/
+!eval_results/*.csv
+!eval_results/*.json
 
 # Logs and OS files
 *.log

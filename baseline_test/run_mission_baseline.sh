@@ -1,4 +1,5 @@
 #!/bin/bash
+set -e
 
 # ==============================================================================
 # PX4 Native Waypoint Mode (Mission Mode) 5 Wind Conditions Baseline Evaluation Script
@@ -6,6 +7,7 @@
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+cd "$SCRIPT_DIR"
 
 WIND_SCRIPT="$PROJECT_ROOT/scripts/set_wind.sh"
 PX4_DIR="${PX4_DIR:-$HOME/PX4-Autopilot}"
@@ -42,7 +44,7 @@ for config in "${test_winds[@]}"; do
         echo ">>> [Test] Current wind field: ${wname} (Avg wind speed ${wx} m/s)"
         env LD_LIBRARY_PATH="" bash "${WIND_SCRIPT}" $wx $wy $wz $gx $gy $gz
         
-        python3 baseline_mission_flight.py --wind "${wname}"
+        python3 "$SCRIPT_DIR/baseline_mission_flight.py" --wind "${wname}"
         
         if [ $? -eq 0 ]; then
             echo ">>> Successfully completed current wind condition test."
@@ -55,4 +57,4 @@ for config in "${test_winds[@]}"; do
 done
 
 echo "All flights completed. Generating exclusive trajectory subplots..."
-python3 plot_baseline_only.py
+python3 "$SCRIPT_DIR/plot_baseline_only.py"
