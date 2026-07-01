@@ -10,10 +10,10 @@ echo "=========================================================="
 echo "  Starting NoTriplet (MSE only) online ablation evaluation"
 echo "=========================================================="
 
-# 1. Copy the offline trained model without Triplet to checkpoints directory
+# 1. Copy the offline trained model without Triplet to models/fcml directory
 echo "[1/2] Copying model weights..."
-cp training_results/backbone_ablation/run_ours_no_triplet/best_model.pth checkpoints/notriplet.pth
-echo "Model copied to checkpoints/notriplet.pth"
+cp results/training/backbone_ablation/run_ours_no_triplet/best_model.pth models/fcml/notriplet.pth
+echo "Model copied to models/fcml/notriplet.pth"
 
 # 2. Run online flight for five wind conditions sequentially
 WINDS=("nowind" "35wind" "70wind" "100wind" "70p20sint")

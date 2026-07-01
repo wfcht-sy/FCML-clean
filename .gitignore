@@ -14,18 +14,22 @@ env/
 # Notebook checkpoints
 .ipynb_checkpoints/
 
-# Generated outputs that should not be committed
-processed_data/
-dtw_triplets_data/
-table_results/
-tsne_results/
-raw_logs/**/*.csv
+# Data directory — ignore everything except curated subdirectories
+data/*
+!data/dtw_triplets/
+!data/processed/
+!data/raw_ulgs/
+# Derived CSV artefacts inside raw ULG folders
+data/raw_ulgs/**/*.csv
 
 # Keep curated evaluation reference logs, ignore all other evaluation artifacts
-eval_results/*
-!eval_results/
-!eval_results/*.csv
-!eval_results/*.json
+results/evaluation/*
+!results/evaluation/
+!results/evaluation/*.csv
+!results/evaluation/*.json
+
+# Large external dependency (clone separately via install_px4.sh)
+PX4-Autopilot/
 
 # Logs and OS files
 *.log

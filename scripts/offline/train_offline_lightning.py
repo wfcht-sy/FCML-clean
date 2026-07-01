@@ -154,7 +154,7 @@ def main(args):
     tb_logger = TensorBoardLogger(args.output_dir, name="lightning_logs")
     csv_logger = CSVLogger(args.output_dir, name="lightning_logs")
     # Save checkpoint as 'best_model' -> outputs best_model.ckpt
-    # Matches FCML_MODEL_PATH = checkpoints/best_model.pth
+    # Matches FCML_MODEL_PATH = models/fcml/best_model.pth
     checkpoint_callback = ModelCheckpoint(
         monitor='val_score', dirpath=args.output_dir,
         filename='neural_fly_best', save_top_k=1, mode='min'

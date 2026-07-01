@@ -17,7 +17,7 @@ Ablation chains:
   Training paradigm: [D] vs [A]  -> proves DTW-Triplet outperforms DAIML
 
 Output (fully isolated from main training):
-  training_results/backbone_ablation/
+  results/training/backbone_ablation/
     run_nf_daiml/              (training artefacts)
     run_ours_no_triplet/
     run_ours_full/
@@ -26,10 +26,10 @@ Output (fully isolated from main training):
     curve_ours_full.csv
 
 Files that are never modified by this script:
-  checkpoints/best_model.pth
-  checkpoints/neural_fly_daiml_best.pth
-  training_results/curve_original.csv
-  training_results/curve_fcml.csv
+  models/fcml/best_model.pth
+  models/fcml/neural_fly_daiml_best.pth
+  results/training/curve_original.csv
+  results/training/curve_fcml.csv
 
 Usage:
   python scripts/offline/run_backbone_ablation.py
@@ -127,8 +127,8 @@ if __name__ == "__main__":
     print("="*62)
     print("  Loss Function Ablation Experiment  (3 groups)")
     print("  Backbone: official Neural-Fly Phi_Net (PhiNet) for ALL groups")
-    print("  All outputs go to: training_results/backbone_ablation/")
-    print("  checkpoints/ and main curve files will NOT be modified.")
+    print("  All outputs go to: results/training/backbone_ablation/")
+    print("  models/fcml/ and main curve files will NOT be modified.")
     print("="*62)
 
     # [A] Neural-Fly baseline: DAIML adversarial training

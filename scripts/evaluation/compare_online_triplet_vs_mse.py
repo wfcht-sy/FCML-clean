@@ -13,8 +13,8 @@ Usage
 Step 1 – Generate MSE-only flight logs (skip if already done):
   Copy the MSE-only checkpoint to a known path, then run the online mission:
 
-    cp training_results/backbone_ablation/run_ours_no_triplet/best_model.pth \
-       checkpoints/notriplet.pth
+    cp results/training/backbone_ablation/run_ours_no_triplet/best_model.pth \
+       models/fcml/notriplet.pth
 
   Then for each wind condition, run:
     python scripts/missions/online_mission_compare.py \

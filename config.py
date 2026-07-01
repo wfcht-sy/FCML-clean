@@ -8,23 +8,22 @@ PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
 # ---------------------------------------------------------------------------
 # Data directories
 # ---------------------------------------------------------------------------
-RAW_LOGS_DIR     = os.path.join(PROJECT_ROOT, "raw_logs")
-PROCESSED_DIR    = os.path.join(PROJECT_ROOT, "processed_data")
-DTW_DATA_DIR     = os.path.join(PROJECT_ROOT, "dtw_triplets_data")
+RAW_LOGS_DIR     = os.path.join(PROJECT_ROOT, "data", "raw_ulgs")
+PROCESSED_DIR    = os.path.join(PROJECT_ROOT, "data", "processed")
+DTW_DATA_DIR     = os.path.join(PROJECT_ROOT, "data", "dtw_triplets")
 
 # ---------------------------------------------------------------------------
 # Model checkpoints
 # ---------------------------------------------------------------------------
-CHECKPOINTS_DIR  = os.path.join(PROJECT_ROOT, "checkpoints")
-TSNE_CKPT_DIR    = os.path.join(PROJECT_ROOT, "tsne_checkpoints")
+CHECKPOINTS_DIR  = os.path.join(PROJECT_ROOT, "models", "fcml")
+TSNE_CKPT_DIR    = os.path.join(PROJECT_ROOT, "models", "tsne")
 
 # ---------------------------------------------------------------------------
 # Output directories
 # ---------------------------------------------------------------------------
-EVAL_RESULTS_DIR = os.path.join(PROJECT_ROOT, "eval_results")
-TRAINING_DIR     = os.path.join(PROJECT_ROOT, "training_results")
+EVAL_RESULTS_DIR = os.path.join(PROJECT_ROOT, "results", "evaluation")
+TRAINING_DIR     = os.path.join(PROJECT_ROOT, "results", "training")
 FIGURES_DIR      = os.path.join(PROJECT_ROOT, "figures")
-TSNE_RESULTS_DIR = os.path.join(PROJECT_ROOT, "tsne_results")
 
 # ---------------------------------------------------------------------------
 # Commonly referenced files

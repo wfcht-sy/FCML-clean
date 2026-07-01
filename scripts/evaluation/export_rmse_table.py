@@ -7,7 +7,7 @@ sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '.
 from config import EVAL_RESULTS_DIR
 
 RESULTS_DIR = EVAL_RESULTS_DIR
-TABLE_DIR = os.path.join(os.path.dirname(__file__), '..', '..', 'table_results')
+TABLE_DIR = os.path.join(os.path.dirname(__file__), '..', '..', 'results', 'tables')
 os.makedirs(TABLE_DIR, exist_ok=True)
 
 CONTROLLERS = ['Baseline', 'INDI', 'L1', 'Neural-Fly', 'FCML']

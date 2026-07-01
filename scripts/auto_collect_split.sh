@@ -212,7 +212,7 @@ run_collection() {
             if [ -z "$LATEST_ULG" ]; then
                 echo "  [ERROR] Folder is empty, no ULG file generated!"
             else
-                TARGET_DIR="$PROJECT_ROOT/raw_logs/$DIR_NAME"
+                TARGET_DIR="$PROJECT_ROOT/data/raw_ulgs/$DIR_NAME"
                 rm -rf "$TARGET_DIR"
                 mkdir -p $TARGET_DIR
 
@@ -251,4 +251,4 @@ echo "=== Phase 2: Test Set (Figure-8, 90s) ==="
 run_collection "test" test_winds "mission_fly_single.py" ""
 
 echo "=== All collection tasks completed ==="
-echo "Data saved to $PROJECT_ROOT/raw_logs/"
+echo "Data saved to $PROJECT_ROOT/data/raw_ulgs/"

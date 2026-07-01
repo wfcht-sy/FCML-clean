@@ -56,7 +56,7 @@ for ctrl in "${CONTROLLERS[@]}"; do
     for config in "${test_winds[@]}"; do
         read -r wx wy wz gx gy gz wname <<< "$config"
         
-        CSV_FILE="${PROJECT_ROOT}/eval_results/eval_data_VirtualMission_${ctrl}_${wname}.csv"
+        CSV_FILE="${PROJECT_ROOT}/results/evaluation/eval_data_VirtualMission_${ctrl}_${wname}.csv"
         
         # Check per-controller re-run flag
         if [ "${RERUN_CONFIG[$ctrl]}" = false ] && [ -f "$CSV_FILE" ]; then
