@@ -7,8 +7,8 @@
 #   bash install_px4.sh <folder>     # Install to a custom folder
 #
 # Reference PX4 revision used in the FCML experiments:
-#   git describe --always --tags -> v1.15.0-beta1-623-g2fd4150b38
-#   git rev-parse HEAD           -> 2fd4150b389b0bac3812d577be0db70b3360587f
+#   git describe --always --tags -> v1.15.4
+#   git rev-parse HEAD           -> 99c40407ffd7ac184e2d7b4b293f36f10fe561ef
 #
 # Tested on Ubuntu 20.04 / 22.04 LTS, x86_64
 # =============================================================================
@@ -16,8 +16,8 @@ set -euo pipefail
 
 FOLDER_NAME="${1:-PX4-Autopilot}"
 PX4_REPO_URL="https://github.com/PX4/PX4-Autopilot.git"
-PX4_TARGET_COMMIT="2fd4150b389b0bac3812d577be0db70b3360587f"
-PX4_TARGET_DESCRIBE="v1.15.0-beta1-623-g2fd4150b38"
+PX4_TARGET_COMMIT="99c40407ffd7ac184e2d7b4b293f36f10fe561ef"
+PX4_TARGET_DESCRIBE="v1.15.4"
 
 SKIP_DOWNLOAD=false
 
@@ -46,16 +46,15 @@ fi
 
 # 2. Download PX4 source code
 if [ "$SKIP_DOWNLOAD" = false ]; then
-    echo "Cloning PX4-Autopilot reference revision for FCML..."
-    git clone "$PX4_REPO_URL" "$FOLDER_NAME"
+    echo "Cloning PX4-Autopilot v1.15.4 (stable)..."
+    git clone --branch v1.15.4 --single-branch --recursive "$PX4_REPO_URL" "$FOLDER_NAME"
 fi
 
 # 3. Checkout the exact PX4 revision used by the experiments
 cd "$FOLDER_NAME" || exit
 
 if [ "$SKIP_DOWNLOAD" = false ]; then
-    echo "Fetching tags and submodules..."
-    git fetch --all --tags
+    echo "Checking out reference revision..."
     git checkout "$PX4_TARGET_COMMIT"
     git submodule sync --recursive
     git submodule update --init --recursive
@@ -78,7 +77,7 @@ else
         echo ""
         echo "WARNING: The existing checkout does not match the FCML reference PX4 revision."
         echo "If you need the exact reference environment, run:"
-        echo "  git fetch --all --tags"
+        echo "  git fetch --tags origin v1.15.4"
         echo "  git checkout $PX4_TARGET_COMMIT"
         echo "  git submodule update --init --recursive"
         echo ""
@@ -111,5 +110,6 @@ echo ""
 echo "After rebooting, verify the installation with:"
 echo "  git describe --always --tags"
 echo "  git log -1 --oneline"
-echo "  cd $FOLDER_NAME && make px4_sitl gazebo-classic"
+echo "  For Gazebo Garden (Default in Ubuntu 22.04): cd $FOLDER_NAME && make px4_sitl gz"
+echo "  For Gazebo 9 & 11 (Ubuntu 18.04/20.04): cd $FOLDER_NAME && make px4_sitl gazebo-classic"
 echo "----------------------------------------------------------------"
