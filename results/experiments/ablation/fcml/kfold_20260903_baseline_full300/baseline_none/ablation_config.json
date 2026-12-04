@@ -1,0 +1,17 @@
+{
+  "model": "fcml",
+  "scheme": "baseline_none",
+  "validation_protocol": "kfold",
+  "folds": [
+    "10wind",
+    "20wind",
+    "30wind",
+    "40wind",
+    "50wind",
+    "nowind"
+  ],
+  "spectral_norm_bound": 0.0,
+  "a_star_norm_limit": 0.0,
+  "test_data_used": false,
+  "early_stop_patience": null
+}

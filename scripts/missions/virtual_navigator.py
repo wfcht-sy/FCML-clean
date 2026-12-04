@@ -1,14 +1,19 @@
 import numpy as np
 import math
+from config import DEFAULT_FLIGHT_ALTITUDE_M
+
 
 class VirtualWaypointNavigator:
-    def __init__(self, num_points=150, acceptance_radius=0.45, total_time=90.0): 
+    def __init__(self, num_points=150, acceptance_radius=0.45, total_time=90.0,
+                 altitude=None):
+        if altitude is None:
+            altitude = DEFAULT_FLIGHT_ALTITUDE_M
         self.waypoints = []
         for i in range(num_points):
             theta = (i / (num_points - 1)) * 10 * math.pi
             x = 4.0 * math.sin(theta)
             y = 4.0 * math.sin(theta) * math.cos(theta)
-            self.waypoints.append(np.array([x, y, -1.5]))
+            self.waypoints.append(np.array([x, y, -altitude]))
         self.current_idx = 0
         self.num_points = num_points
         self.acceptance_radius = acceptance_radius

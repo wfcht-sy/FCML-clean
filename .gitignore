@@ -11,22 +11,44 @@ env/
 # Editor settings
 .vscode/
 
+# Agent workspace — all generated artifacts go here
+.agent-workspace/
+
+# Codegraph index
+.codegraph/
+
 # Notebook checkpoints
 .ipynb_checkpoints/
 
-# Data directory — ignore everything except curated subdirectories
-data/*
-!data/dtw_triplets/
-!data/processed/
-!data/raw_ulgs/
-# Derived CSV artefacts inside raw ULG folders
-data/raw_ulgs/**/*.csv
+# Raw flight logs and generated datasets
+/data/**
+!/data/raw_ulgs/
+!/data/raw_ulgs/**/
+!/data/raw_ulgs/**/*.ulg
 
-# Keep curated evaluation reference logs, ignore all other evaluation artifacts
-results/evaluation/*
-!results/evaluation/
-!results/evaluation/*.csv
-!results/evaluation/*.json
+# Models used for online evaluation
+/models/**
+!/models/fcml/
+!/models/fcml/best_model.pth
+!/models/fcml/neural_fly_daiml_best.pth
+!/models/fcml/notriplet.pth
+
+# Evaluation and training results
+/results/**
+!/results/**/
+!/results/evaluation/normal/*/*.csv
+!/results/evaluation/normal_old/*.csv
+!/results/evaluation/wara/*/*.csv
+/results/evaluation/wara/**/*_meta.csv
+!/results/evaluation/Ki_sweep_results.json
+!/results/experiments/ablation/**/ablation_config.json
+!/results/experiments/ablation/**/experiment_config.json
+!/results/experiments/ablation/**/metrics.csv
+!/results/experiments/tsne_training/manifest.json
+!/results/experiments/tsne_training/cache/*.npz
+
+# Generated figures
+/figures/
 
 # Large external dependency (clone separately via install_px4.sh)
 PX4-Autopilot/

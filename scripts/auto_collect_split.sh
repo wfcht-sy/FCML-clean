@@ -4,6 +4,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 MISSION_DIR="$PROJECT_ROOT/scripts/missions"
 WIND_SCRIPT="$PROJECT_ROOT/scripts/set_wind.sh"
+LOGGER_TOPICS_FILE="$PROJECT_ROOT/docs/px4_wind_reference/logger_topics.txt"
 
 # ================= Configuration =================
 # Training set: random spline trajectories + 0-50 level static winds
@@ -49,33 +50,15 @@ fi
 # Write high-frequency logger topic configuration (aligned with logged_topics.cpp)
 write_logger_topics() {
     local log_dir="$BASE_LOG_ROOT"
+
+    if [ ! -f "$LOGGER_TOPICS_FILE" ]; then
+        echo "[ERROR] Logger topic configuration not found: $LOGGER_TOPICS_FILE" >&2
+        return 1
+    fi
+
     mkdir -p "$log_dir"
+    install -m 0644 "$LOGGER_TOPICS_FILE" "$log_dir/logger_topics.txt"
 
-    cat > "$log_dir/logger_topics.txt" << 'EOF'
-# PX4 Logger Topics Override
-# Aligned with logged_topics.cpp modifications
-# interval_ms=0 means full-rate recording
-
-# ---- Position (~50Hz full-rate) ----
-vehicle_local_position 0
-vehicle_local_position_groundtruth 0
-
-# ---- Attitude (~250Hz full-rate) ----
-vehicle_attitude 0
-vehicle_attitude_groundtruth 0
-
-# ---- Actuator outputs (~400Hz full-rate) ----
-actuator_outputs 0
-actuator_motors 0
-
-# ---- Gyroscope (~1000Hz full-rate) ----
-sensor_gyro 0
-
-# ---- Low-frequency status topics for basic state tracing ----
-vehicle_status 1000
-vehicle_land_detected 1000
-vehicle_control_mode 1000
-EOF
     echo "  [Config] logger_topics.txt written to: $log_dir/logger_topics.txt"
 }
 
@@ -170,7 +153,7 @@ run_collection() {
         fi
 
         # Write logger topic frequency config before launching
-        write_logger_topics
+        write_logger_topics || exit 1
 
         # 2. Launch simulation
         cd $PX4_DIR

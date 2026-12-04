@@ -1,19 +1,36 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-import pandas as pd
-import numpy as np
-from fastdtw import fastdtw
-from scipy.spatial.distance import euclidean
-from scipy.signal import savgol_filter
+"""Build static cross-wind DTW alignments for lazy triplet training.
+
+Every unordered pair of distinct wind conditions is aligned.  The default
+output is a compact manifest; completed pair shards are resumable checkpoints.
+"""
+
+import argparse
+from itertools import combinations
+import json
+import os
 from pathlib import Path
-import random
 import time
+
+from joblib import Parallel, delayed
+import numpy as np
+import pandas as pd
+from fastdtw import fastdtw
+from scipy.signal import savgol_filter
+from scipy.spatial.distance import euclidean
+
 
 # ================= Core Hyperparameters (tuned for 50Hz data) =================
 DOWNSAMPLE_STEP = 1   # No downsampling at 50Hz (~8000 frames per flight)
 DTW_RADIUS = 50       # Search radius (50 frames = 1.0s phase tolerance)
 NEG_MARGIN = 150      # Negative sample offset (150 frames = 3.0s temporal distance)
-# ==============================================================================
+DEFAULT_N_JOBS = -1
+PAIR_SHARD_FORMAT_VERSION = 1
+MANIFEST_FORMAT_VERSION = 2
+NEGATIVE_SCOPE = "same_flight"
+# ===============================================================================
+
 
 def smooth_and_normalize_3d(v_3d, window=11, poly=3):
     """Smooth and normalize a 3D velocity sequence for DTW alignment."""
@@ -24,125 +41,299 @@ def smooth_and_normalize_3d(v_3d, window=11, poly=3):
             v_smooth[:, i] = savgol_filter(v_3d[:, i], window_length=w, polyorder=poly)
         else:
             v_smooth[:, i] = v_3d[:, i]
-    # Normalize to align waveform shape, not absolute magnitude
     return (v_smooth - np.mean(v_smooth, axis=0)) / (np.std(v_smooth, axis=0) + 1e-8)
+
 
 def evaluate_alignment(v_a, v_p):
     """Compute alignment quality metrics (Pearson correlation and MSE)."""
     corr = np.corrcoef(v_a, v_p)[0, 1]
-    mse = np.mean((v_a - v_p)**2)
+    mse = np.mean((v_a - v_p) ** 2)
     return corr, mse
 
-def generate_triplets(csv_0, csv_w, output_path):
-    print(f"\nAligning target file: {Path(csv_w).name}")
-    
-    df_0 = pd.read_csv(csv_0)
-    df_w = pd.read_csv(csv_w)
 
-    # 1. Extract full velocity data
-    v0_3d = df_0[['v_x', 'v_y', 'v_z']].values
-    vw_3d = df_w[['v_x', 'v_y', 'v_z']].values
-    
-    # 2. Generate smoothed guide sequences
-    v0_guide = smooth_and_normalize_3d(v0_3d)[::DOWNSAMPLE_STEP]
-    vw_guide = smooth_and_normalize_3d(vw_3d)[::DOWNSAMPLE_STEP]
+def condition_name(path):
+    """Extract ``nowind``/``10wind`` from a processed CSV path."""
+    prefix = "processed_train_"
+    name = Path(path).stem
+    if not name.startswith(prefix):
+        raise ValueError(f"Unexpected processed training filename: {path}")
+    return name[len(prefix):]
 
-    # 3. Execute FastDTW alignment
-    print(f"   [Compute] Running FastDTW ({len(v0_guide)} frames, radius={DTW_RADIUS})...")
+
+def _pair_shard_name(csv_a, csv_p):
+    """Return the deterministic filename for one unordered condition pair."""
+    return f"{condition_name(csv_a)}__{condition_name(csv_p)}.npz"
+
+
+def align_conditions(csv_a, csv_p, dtw_radius=DTW_RADIUS):
+    """Return the static DTW path as real row indices for two conditions."""
+    name_a = condition_name(csv_a)
+    name_p = condition_name(csv_p)
+    print(f"\nAligning pair: {name_a} -> {name_p}")
+
+    df_a = pd.read_csv(csv_a)
+    df_p = pd.read_csv(csv_p)
+    v_a = df_a[["v_x", "v_y", "v_z"]].values
+    v_p = df_p[["v_x", "v_y", "v_z"]].values
+    guide_a = smooth_and_normalize_3d(v_a)[::DOWNSAMPLE_STEP]
+    guide_p = smooth_and_normalize_3d(v_p)[::DOWNSAMPLE_STEP]
+
+    print(
+        f"   [Compute] Running FastDTW ({len(guide_a)} x {len(guide_p)} frames, "
+        f"radius={dtw_radius})..."
+    )
     start_time = time.time()
-    distance, path_sub = fastdtw(v0_guide, vw_guide, radius=DTW_RADIUS, dist=euclidean)
-    print(f"   [Done] Elapsed: {time.time()-start_time:.2f}s | Warping distance: {distance:.2f}")
+    distance, path_sub = fastdtw(guide_a, guide_p, radius=dtw_radius, dist=euclidean)
+    print(f"   [Done] Elapsed: {time.time() - start_time:.2f}s | Warping distance: {distance:.2f}")
 
-    # 4. Construct triplets with self-validation
-    triplet_data = []
-    max_idx_0_sub = len(v0_guide) - 1
-    
-    feat_cols = ['v_x', 'v_y', 'v_z', 'q_w', 'q_x', 'q_y', 'q_z', 'pwm_1', 'pwm_2', 'pwm_3', 'pwm_4']
-    label_cols = ['f_x', 'f_y', 'f_z']
-    
-    aligned_v_a, aligned_v_p = [], []
+    path_sub = np.asarray(path_sub, dtype=np.int64)
+    if path_sub.ndim != 2 or path_sub.shape[1] != 2:
+        raise ValueError(f"FastDTW returned an invalid path for {name_a} -> {name_p}")
+    valid = (
+        (path_sub[:, 0] >= 0)
+        & (path_sub[:, 1] >= 0)
+        & (path_sub[:, 0] < len(guide_a))
+        & (path_sub[:, 1] < len(guide_p))
+    )
+    path_sub = path_sub[valid]
+    anchor_indices = path_sub[:, 0] * DOWNSAMPLE_STEP
+    positive_indices = path_sub[:, 1] * DOWNSAMPLE_STEP
 
-    for i_sub, j_sub in path_sub:
-        # Map downsampled indices back to original DataFrame rows
-        idx_0_real = i_sub * DOWNSAMPLE_STEP
-        idx_w_real = j_sub * DOWNSAMPLE_STEP
-        
-        # Boundary check
-        if idx_0_real >= len(df_0) or idx_w_real >= len(df_w): continue
-        
-        row_A = df_0.iloc[idx_0_real]
-        row_P = df_w.iloc[idx_w_real]
-        
-        # Random negative sample (temporally distant from anchor)
-        idx_N_sub = random.randint(0, max_idx_0_sub)
-        while abs(idx_N_sub - i_sub) < NEG_MARGIN:
-            idx_N_sub = random.randint(0, max_idx_0_sub)
-        idx_N_real = idx_N_sub * DOWNSAMPLE_STEP
-        row_N = df_0.iloc[idx_N_real]
-
-        # Assemble triplet (A: no-wind anchor, P: wind-aligned positive, N: temporal negative)
-        record = {'t_A': row_A['timestamp'], 't_P': row_P['timestamp'], 't_N': row_N['timestamp']}
-        for c in feat_cols: record[f'A_{c}'] = row_A[c]; record[f'P_{c}'] = row_P[c]; record[f'N_{c}'] = row_N[c]
-        for c in label_cols: record[f'A_{c}'] = row_A[c]; record[f'P_{c}'] = row_P[c]; record[f'N_{c}'] = row_N[c]
-            
-        triplet_data.append(record)
-        
-        aligned_v_a.append(row_A['v_x'])
-        aligned_v_p.append(row_P['v_x'])
-
-    # === Self-validation ===
-    aligned_v_a = np.array(aligned_v_a)
-    aligned_v_p = np.array(aligned_v_p)
+    aligned_v_a = v_a[anchor_indices, 0]
+    aligned_v_p = v_p[positive_indices, 0]
     norm_v_a = (aligned_v_a - np.mean(aligned_v_a)) / (np.std(aligned_v_a) + 1e-8)
     norm_v_p = (aligned_v_p - np.mean(aligned_v_p)) / (np.std(aligned_v_p) + 1e-8)
-    
     corr, mse = evaluate_alignment(norm_v_a, norm_v_p)
     print(f"   [Validation] Pearson r: {corr:.4f} | Warped MSE: {mse:.4f}")
-    if corr >= 0.95: print("      [PASS] Peaks and valleys precisely aligned.")
-    elif corr >= 0.85: print("      [WARN] Acceptable alignment quality; minor distortion from wind effects.")
-    else: print("      [FAIL] Severe misalignment detected!")
+    if corr >= 0.95:
+        print("      [PASS] Peaks and valleys precisely aligned.")
+    elif corr >= 0.85:
+        print("      [WARN] Acceptable alignment quality; minor distortion from wind effects.")
+    else:
+        print("      [FAIL] Severe misalignment detected!")
 
-    return pd.DataFrame(triplet_data)
+    return csv_a, csv_p, anchor_indices, positive_indices
 
-def main():
+
+def _write_npz_atomic(path, **arrays):
+    """Write one small NumPy artifact without leaving a partial final file."""
+    path = Path(path)
+    temporary_path = path.with_name(f".{path.name}.tmp.npz")
+    try:
+        np.savez_compressed(temporary_path, **arrays)
+        os.replace(temporary_path, path)
+    finally:
+        if temporary_path.exists():
+            temporary_path.unlink()
+
+
+def _write_pair_shard(shard_path, csv_a, csv_p, alignment, dtw_radius):
+    """Persist only one pair's alignment indices and input metadata."""
+    anchor_indices, positive_indices = alignment
+    _write_npz_atomic(
+        shard_path,
+        format_version=np.asarray(PAIR_SHARD_FORMAT_VERSION, dtype=np.int64),
+        anchor_condition=np.asarray(condition_name(csv_a)),
+        positive_condition=np.asarray(condition_name(csv_p)),
+        source_a=np.asarray(Path(csv_a).name),
+        source_p=np.asarray(Path(csv_p).name),
+        dtw_radius=np.asarray(dtw_radius, dtype=np.int64),
+        downsample_step=np.asarray(DOWNSAMPLE_STEP, dtype=np.int64),
+        anchor_indices=np.asarray(anchor_indices, dtype=np.int64),
+        positive_indices=np.asarray(positive_indices, dtype=np.int64),
+    )
+
+
+def _load_pair_shard(shard_path, csv_a, csv_p, dtw_radius):
+    """Load and validate one completed pair checkpoint."""
+    with np.load(shard_path, allow_pickle=False) as shard:
+        metadata = (
+            int(shard["format_version"]),
+            str(shard["anchor_condition"]),
+            str(shard["positive_condition"]),
+            str(shard["source_a"]),
+            str(shard["source_p"]),
+            int(shard["dtw_radius"]),
+            int(shard["downsample_step"]),
+        )
+        expected = (
+            PAIR_SHARD_FORMAT_VERSION,
+            condition_name(csv_a),
+            condition_name(csv_p),
+            Path(csv_a).name,
+            Path(csv_p).name,
+            int(dtw_radius),
+            DOWNSAMPLE_STEP,
+        )
+        if metadata != expected:
+            raise ValueError(f"pair shard metadata does not match: {shard_path}")
+        return (
+            np.array(shard["anchor_indices"], dtype=np.int64, copy=True),
+            np.array(shard["positive_indices"], dtype=np.int64, copy=True),
+        )
+
+
+def _write_checkpoint(output_dir, completed, dtw_radius, negative_margin):
+    """Record the completed pair shards after each successful write."""
+    checkpoint_path = Path(output_dir) / "manifest.checkpoint.json"
+    temporary_path = checkpoint_path.with_name(f".{checkpoint_path.name}.tmp")
+    payload = {
+        "format_version": MANIFEST_FORMAT_VERSION,
+        "dtw_radius": int(dtw_radius),
+        "downsample_step": DOWNSAMPLE_STEP,
+        "negative_margin": int(negative_margin),
+        "completed_pair_shards": sorted(completed),
+    }
+    try:
+        temporary_path.write_text(
+            json.dumps(payload, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        os.replace(temporary_path, checkpoint_path)
+    finally:
+        if temporary_path.exists():
+            temporary_path.unlink()
+
+
+def _compute_pairs(condition_files, output_dir, dtw_radius, negative_margin, n_jobs):
+    """Compute, validate, and persist unordered pair shards incrementally."""
+    pair_dir = Path(output_dir) / "pairs"
+    pair_dir.mkdir(parents=True, exist_ok=True)
+    alignments = {}
+    pairs = list(combinations(condition_files, 2))
+    completed = []
+    pending = []
+
+    for csv_a, csv_p in pairs:
+        shard_name = _pair_shard_name(csv_a, csv_p)
+        shard_path = pair_dir / shard_name
+        if not shard_path.exists():
+            pending.append((csv_a, csv_p))
+            continue
+        try:
+            alignment = _load_pair_shard(shard_path, csv_a, csv_p, dtw_radius)
+        except ValueError as error:
+            print(f"Recomputing {shard_name}: {error}")
+            pending.append((csv_a, csv_p))
+            continue
+        alignments[shard_name] = alignment
+        completed.append(shard_name)
+        print(f"Reusing pair alignment shard: {shard_name}")
+
+    _write_checkpoint(output_dir, completed, dtw_radius, negative_margin)
+    if not pending:
+        return alignments
+
+    jobs = (
+        delayed(align_conditions)(csv_a, csv_p, dtw_radius)
+        for csv_a, csv_p in pending
+    )
+    results = Parallel(
+        n_jobs=n_jobs,
+        backend="loky",
+        batch_size=1,
+        return_as="generator_unordered",
+    )(jobs)
+
+    for csv_a, csv_p, anchor_indices, positive_indices in results:
+        alignment = anchor_indices, positive_indices
+        shard_path = pair_dir / _pair_shard_name(csv_a, csv_p)
+        _write_pair_shard(shard_path, csv_a, csv_p, alignment, dtw_radius)
+        alignments[shard_path.name] = alignment
+        completed.append(shard_path.name)
+        _write_checkpoint(output_dir, completed, dtw_radius, negative_margin)
+        print(f"Saved pair alignment shard: {shard_path.name}")
+    return alignments
+
+
+def _manifest_arrays(condition_files, pair_alignments, negative_margin):
+    """Assemble the compact manifest arrays in deterministic pair order."""
+    pair_anchors = []
+    pair_positives = []
+    pair_shards = []
+    pair_offsets = [0]
+    all_anchor_indices = []
+    all_positive_indices = []
+
+    for csv_a, csv_p in combinations(condition_files, 2):
+        shard_name = _pair_shard_name(csv_a, csv_p)
+        indices_a, indices_p = pair_alignments[shard_name]
+        pair_anchors.append(condition_name(csv_a))
+        pair_positives.append(condition_name(csv_p))
+        pair_shards.append(str(Path("pairs") / shard_name))
+        all_anchor_indices.append(indices_a)
+        all_positive_indices.append(indices_p)
+        pair_offsets.append(pair_offsets[-1] + len(indices_a))
+
+    return {
+        "format_version": np.asarray(MANIFEST_FORMAT_VERSION, dtype=np.int64),
+        "anchor_conditions": np.asarray(pair_anchors, dtype=str),
+        "positive_conditions": np.asarray(pair_positives, dtype=str),
+        "pair_shards": np.asarray(pair_shards, dtype=str),
+        "offsets": np.asarray(pair_offsets, dtype=np.int64),
+        "anchor_indices": np.concatenate(all_anchor_indices).astype(np.int64),
+        "positive_indices": np.concatenate(all_positive_indices).astype(np.int64),
+        "downsample_step": np.asarray(DOWNSAMPLE_STEP, dtype=np.int64),
+        "negative_scope": np.asarray(NEGATIVE_SCOPE),
+        "negative_time_unit": np.asarray("frames"),
+        "negative_margin": np.asarray(negative_margin, dtype=np.int64),
+    }
+
+
+def build_manifest(input_dir, output_dir, dtw_radius=DTW_RADIUS,
+                   negative_margin=NEG_MARGIN, n_jobs=DEFAULT_N_JOBS):
+    """Build one static DTW path for every unordered training pair."""
+    input_dir = Path(input_dir)
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    condition_files = sorted(input_dir.glob("processed_train_*wind.csv"))
+    if len(condition_files) < 2:
+        raise FileNotFoundError(
+            f"Need at least two processed wind CSVs in {input_dir}; "
+            f"found {len(condition_files)}"
+        )
+
+    pair_alignments = _compute_pairs(
+        condition_files, output_dir, dtw_radius, negative_margin, n_jobs
+    )
+    manifest_path = output_dir / "dtw_alignment_manifest.npz"
+    _write_npz_atomic(
+        manifest_path,
+        **_manifest_arrays(condition_files, pair_alignments, negative_margin),
+    )
+    pair_count = len(condition_files) * (len(condition_files) - 1) // 2
+    print(
+        f"Saved DTW manifest: {manifest_path} "
+        f"({pair_count} unordered pairs, {len(pair_alignments)} shards)"
+    )
+    return manifest_path
+
+
+def main(args=None):
     import sys
-    sys.path.append(str(Path(__file__).resolve().parent.parent.parent))
-    from config import PROCESSED_DIR, DTW_DATA_DIR
-    
-    INPUT_DIR = Path(PROCESSED_DIR)
-    OUTPUT_DIR = Path(DTW_DATA_DIR)
-    OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    
-    # Use no-wind flight as the anchor baseline
-    base_file = INPUT_DIR / "processed_train_nowind.csv"
-    if not base_file.exists():
-        print(f"ERROR: Baseline file not found: {base_file}. Please check data processing.")
-        return
 
-    # Find all wind-affected training sets
-    target_files = sorted(INPUT_DIR.glob("processed_train_*wind.csv"))
-    target_files = [f for f in target_files if f.name != base_file.name]
-    
-    if not target_files:
-        print("ERROR: No wind-affected data files found for alignment.")
-        return
+    project_root = str(Path(__file__).resolve().parent.parent.parent)
+    if project_root not in sys.path:
+        sys.path.append(project_root)
+    from config import DTW_DATA_DIR, PROCESSED_DIR
 
-    all_triplets_dfs = []
-    for target_file in target_files:
-        suffix = target_file.stem.split('_')[-1]
-        out_name = OUTPUT_DIR / f"dtw_triplet_nowind_to_{suffix}.csv"
-        
-        df_triplet = generate_triplets(base_file, target_file, out_name)
-        df_triplet.to_csv(out_name, index=False)
-        print(f"   Saved: {out_name.name} ({len(df_triplet)} triplets)\n")
-        all_triplets_dfs.append(df_triplet)
+    parser = argparse.ArgumentParser(
+        description="Build a compact DTW manifest for unordered training pairs."
+    )
+    parser.add_argument("--input_dir", type=Path, default=Path(PROCESSED_DIR))
+    parser.add_argument("--output_dir", type=Path, default=Path(DTW_DATA_DIR))
+    parser.add_argument("--dtw_radius", type=int, default=DTW_RADIUS)
+    parser.add_argument("--negative_margin", type=int, default=NEG_MARGIN)
+    parser.add_argument("--n_jobs", type=int, default=DEFAULT_N_JOBS)
+    parsed_args = parser.parse_args(args)
+    build_manifest(
+        parsed_args.input_dir,
+        parsed_args.output_dir,
+        dtw_radius=parsed_args.dtw_radius,
+        negative_margin=parsed_args.negative_margin,
+        n_jobs=parsed_args.n_jobs,
+    )
 
-    if all_triplets_dfs:
-        combined_df = pd.concat(all_triplets_dfs, ignore_index=True)
-        combined_out = OUTPUT_DIR / "dtw_triplet_combined_all.csv"
-        combined_df.to_csv(combined_out, index=False)
-        print(f"All wind conditions ({len(target_files)}) merged into: {combined_out.name}")
-        print(f"   Total triplets: {len(combined_df)}. Ready for network training.")
 
 if __name__ == "__main__":
     main()

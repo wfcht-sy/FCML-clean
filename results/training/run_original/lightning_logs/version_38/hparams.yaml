@@ -1,4 +1,0 @@
-epochs: 300
-lambda_triplet: 0.0
-lr: 0.004
-reg_lambda: 1.0e-05

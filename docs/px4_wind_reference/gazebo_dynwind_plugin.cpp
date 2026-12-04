@@ -9,7 +9,7 @@ GazeboDynWindPlugin::~GazeboDynWindPlugin() {
 void GazeboDynWindPlugin::Load(physics::WorldPtr world, sdf::ElementPtr sdf) {
   world_ = world;
 
-  // 1. 初始化 Node
+  // 1. Initialize node
   if (sdf->HasElement("robotNamespace")) {
     namespace_ = sdf->GetElement("robotNamespace")->Get<std::string>();
   } else {
@@ -19,24 +19,24 @@ void GazeboDynWindPlugin::Load(physics::WorldPtr world, sdf::ElementPtr sdf) {
   node_handle_ = transport::NodePtr(new transport::Node());
   node_handle_->Init(namespace_);
 
-  // 2. 读取 SDF 参数
+  // 2. Read SDF parameters
   getSdfParam<std::string>(sdf, "windPubTopic", wind_pub_topic_, wind_pub_topic_);
   double pub_rate = 2.0;
   getSdfParam<double>(sdf, "publishRate", pub_rate, pub_rate);
   pub_interval_ = (pub_rate > 0.0) ? 1/pub_rate : 0.0;
   getSdfParam<std::string>(sdf, "frameId", frame_id_, frame_id_);
 
-  // 3. 连接更新事件
+  // 3. Connect update event
   update_connection_ = event::Events::ConnectWorldUpdateBegin(boost::bind(&GazeboDynWindPlugin::OnUpdate, this, _1));
 
-  // 4. [Publish] 发布最终计算出的风速 (用于可视化或传感器读取)
+  // 4. [Publish] Advertise computed wind velocity (for visualization or sensor readback)
   wind_pub_ = node_handle_->Advertise<physics_msgs::msgs::Wind>("~/" + wind_pub_topic_, 10);
 
-  // 5. [Subscribe] 订阅控制指令 (Topic 名称已更新)
-  // mean_wind_cmd: 接收平均风速 (Bias)
+  // 5. [Subscribe] Subscribe to control commands
+  // mean_wind_cmd: receive mean wind velocity (bias)
   mean_wind_sub_ = node_handle_->Subscribe("~/mean_wind_cmd", &GazeboDynWindPlugin::OnMeanWindMsg, this);
-  
-  // gust_params_cmd: 接收阵风参数 (Frequency & Mode)
+
+  // gust_params_cmd: receive gust amplitude
   gust_params_sub_ = node_handle_->Subscribe("~/gust_params_cmd", &GazeboDynWindPlugin::OnGustParamsMsg, this);
 
 #if GAZEBO_MAJOR_VERSION >= 9
@@ -59,25 +59,15 @@ void GazeboDynWindPlugin::OnUpdate(const common::UpdateInfo& _info) {
 
   double t = now.Double();
 
-  // [核心物理逻辑] V_total = V_mean + V_gust
+  // [Core physics] V_total = V_mean + V_gust
   auto calc_wind_component = [&](double mean_val, double gust_param) {
-      double abs_freq = std::abs(gust_param);
-      
-      // 模式1: 恒定风
-      if (abs_freq < 1e-4) {
+      const double gust_amplitude = std::abs(gust_param);
+
+      if (gust_amplitude < 1e-4) {
           return mean_val;
       }
 
-      // 模式2: 时变风
-      // gust_param > 0 -> Ratio = 0.3 (Normal)
-      // gust_param < 0 -> Ratio = 0.6 (Strong)
-      double ratio = (gust_param > 0) ? kGustRatioNormal : kGustRatioStrong;
-      
-      // 仅当有平均风速时才叠加阵风，避免零风速下的纯震荡
-      double gust_component = (mean_wind_velocity_.Length() > 1e-3) 
-                              ? mean_val * ratio * std::sin(t * abs_freq) 
-                              : 0.0;
-
+      const double gust_component = gust_amplitude * std::sin(t);
       return mean_val + gust_component;
   };
 
@@ -85,7 +75,7 @@ void GazeboDynWindPlugin::OnUpdate(const common::UpdateInfo& _info) {
   current_wind_velocity_.Y() = calc_wind_component(mean_wind_velocity_.Y(), gust_parameters_.Y());
   current_wind_velocity_.Z() = calc_wind_component(mean_wind_velocity_.Z(), gust_parameters_.Z());
 
-  // 构造并发布消息
+  // Build and publish message
   gazebo::msgs::Vector3d* wind_v = new gazebo::msgs::Vector3d();
   wind_v->set_x(current_wind_velocity_.X());
   wind_v->set_y(current_wind_velocity_.Y());
@@ -98,14 +88,14 @@ void GazeboDynWindPlugin::OnUpdate(const common::UpdateInfo& _info) {
   wind_pub_->Publish(wind_msg);
 }
 
-// [Callback] 平均风速
+// [Callback] Mean wind velocity
 void GazeboDynWindPlugin::OnMeanWindMsg(ConstWindPtr &_msg) {
   mean_wind_velocity_.X() = _msg->linear_velocity().x();
   mean_wind_velocity_.Y() = _msg->linear_velocity().y();
   mean_wind_velocity_.Z() = _msg->linear_velocity().z();
 }
 
-// [Callback] 阵风参数
+// [Callback] Gust parameters
 void GazeboDynWindPlugin::OnGustParamsMsg(ConstWindPtr &_msg) {
   gust_parameters_.X() = _msg->linear_velocity().x();
   gust_parameters_.Y() = _msg->linear_velocity().y();

@@ -10,28 +10,114 @@ import argparse
 import math
 import torch
 import torch.nn as nn
+import subprocess
+import signal
+import shutil
+import glob
 from mavsdk import System
 from mavsdk.offboard import PositionNedYaw, VelocityNedYaw, AccelerationNed, Attitude
 import time
+from datetime import datetime
 import warnings
 
 from scripts.offline.models import PhiNet
 from scripts.missions.virtual_navigator import VirtualWaypointNavigator
 from scripts.missions.kinematic_smoother import KinematicSmoother
 
-from config import FCML_MODEL_PATH, NF_MODEL_PATH, EVAL_RESULTS_DIR, CHECKPOINTS_DIR
+from config import FCML_MODEL_PATH, NF_MODEL_PATH, EVAL_RESULTS_DIR, NORMAL_EVAL_DIR, CHECKPOINTS_DIR, DEFAULT_FLIGHT_ALTITUDE_M, PX4_DIR
 
 NOTRIPLET_MODEL_PATH = os.path.join(CHECKPOINTS_DIR, "notriplet.pth")
 warnings.filterwarnings("ignore", category=UserWarning)
 torch.set_default_dtype(torch.float64)
 
+# ================== Wind & Experiment Configuration ==================
+WIND_PARAMS = {
+    'nowind':     [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    '35wind':     [4.2, 0.0, 0.0, 0.0, 0.0, 0.0],
+    '70wind':     [8.5, 0.0, 0.0, 0.0, 0.0, 0.0],
+    '70p20sint':  [8.5, 0.0, 0.0, 2.4, 0.0, 0.0],
+    '100wind':    [12.1, 0.0, 0.0, 0.0, 0.0, 0.0],
+}
+
+ALL_CONTROLLERS = ['Baseline', 'INDI', 'L1', 'Neural-Fly', 'FCML', 'NoTriplet']
+
+WIND_SCRIPT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', 'set_wind.sh'))
+
+
+def set_wind(wind_key):
+    """Publish wind parameters to Gazebo via set_wind.sh."""
+    if wind_key not in WIND_PARAMS:
+        print(f"  [WARN] Unknown wind key '{wind_key}', skipping wind set.")
+        return
+    wind_cmd = ['bash', WIND_SCRIPT] + [str(p) for p in WIND_PARAMS[wind_key]]
+    try:
+        result = subprocess.run(wind_cmd, capture_output=True, text=True,
+                                timeout=10, env={**os.environ, "LD_LIBRARY_PATH": ""})
+        if result.returncode != 0:
+            print(f"  [WARN] set_wind non-zero exit: {result.stderr.strip()}")
+        else:
+            print(f"  [Wind] {wind_key} -> {result.stdout.strip()}")
+    except subprocess.TimeoutExpired:
+        print(f"  [WARN] set_wind timed out, continuing...")
+    except FileNotFoundError:
+        print(f"  [WARN] set_wind.sh not found at {WIND_SCRIPT}, skipping.")
+
+
+# ================== PX4 Process Management ==================
+
+PX4_STARTUP_WAIT = 10  # seconds for PX4 + Gazebo to initialise
+
+
+def cleanup_processes():
+    """Kill stale PX4 / Gazebo / MAVSDK processes."""
+    for name in ['px4', 'gzserver', 'gzclient', 'mavsdk_server']:
+        subprocess.run(['pkill', '-9', name],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    ros_log = os.path.expanduser('~/.ros/log')
+    if os.path.isdir(ros_log):
+        shutil.rmtree(ros_log, ignore_errors=True)
+    for p in glob.glob(os.path.expanduser('~/.gazebo/client-*')):
+        shutil.rmtree(p, ignore_errors=True)
+    time.sleep(3)
+
+
+def start_px4():
+    """Launch PX4 SITL + Gazebo (windy world).  Returns Popen handle."""
+    env = os.environ.copy()
+    env['HEADLESS'] = '1'
+    proc = subprocess.Popen(
+        ['make', 'px4_sitl', 'gazebo-classic_iris__windy'],
+        cwd=PX4_DIR, env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    return proc
+
+
+def kill_px4_session(proc=None):
+    """Kill PX4 process group, then pkill stragglers."""
+    if proc is not None and proc.poll() is None:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except (ProcessLookupError, OSError):
+            pass
+    for name in ['px4', 'gzserver', 'gzclient', 'mavsdk_server']:
+        subprocess.run(['pkill', '-9', name],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 # ================== Controller Base Class ==================
 class BaseOffboardControl:
-    def __init__(self, state_cache, controller_type, wind_condition):
+    def __init__(self, state_cache, controller_type, wind_condition, altitude=None, results_dir=None):
+        if altitude is None:
+            altitude = DEFAULT_FLIGHT_ALTITUDE_M
+        self.altitude = altitude
+
         self.controller_type = controller_type
         self.wind_condition = wind_condition
         self.state_cache = state_cache
-        self.results_dir = EVAL_RESULTS_DIR
+        self.results_dir = results_dir or EVAL_RESULTS_DIR
         os.makedirs(self.results_dir, exist_ok=True)
 
         self.dt = 0.02
@@ -51,11 +137,12 @@ class BaseOffboardControl:
         self.Kp = np.array([5.0, 5.0, 5.0])
         self.Kd = np.array([3.5, 3.5, 3.5])
         self.Ki = np.array([0.2, 0.2, 0.2])
-            
+
         self.pos_err_int = np.zeros(3)
 
-        self.navigator = VirtualWaypointNavigator(num_points=150, acceptance_radius=0.45, total_time=90.0)
-        self.smoother = KinematicSmoother(p_init=np.array([0.0, 0.0, -1.5]))
+        self.navigator = VirtualWaypointNavigator(num_points=150, acceptance_radius=0.45,
+                                                   total_time=90.0, altitude=altitude)
+        self.smoother = KinematicSmoother(p_init=np.array([0.0, 0.0, -altitude]))
         self.is_finished = False
 
     def get_attitude_thrust(self, a_des, yaw_des=0.0):
@@ -115,7 +202,7 @@ class BaseOffboardControl:
         a_thrust_kinematic = t_world / self.MASS + np.array([0, 0, self.g])
         a_ext_wind = ac_meas - a_thrust_kinematic
 
-        a_pid, a_comp, a_comp_raw = self.compute_control(cp, cv, cq, pe, ve, a_ext_wind, a_thrust_kinematic, pref, vref, aref, pwm_mean)
+        a_pid, a_comp, a_comp_raw, extras = self.compute_control(cp, cv, cq, pe, ve, a_ext_wind, a_thrust_kinematic, pref, vref, aref, pwm_mean)
 
         a_des = a_pid + aref - a_comp
         roll_d, pitch_d, yaw_d, thrust_norm = self.get_attitude_thrust(a_des, yaw_des=0.0)
@@ -124,11 +211,14 @@ class BaseOffboardControl:
 
         # Logging
         f_est_record = self.get_logged_force(a_comp_raw)
-        self.log_data.append({
+        entry = {
             'time': t, 'p_x': cp[0], 'p_y': cp[1], 'p_z': cp[2],
             'pos_err_x': pe[0], 'pos_err_y': pe[1], 'pos_err_z': pe[2],
-            'f_true_x': a_ext_wind[0]*self.MASS, 
-            'f_true_y': a_ext_wind[1]*self.MASS, 
+            'vel_err_x': ve[0], 'vel_err_y': ve[1], 'vel_err_z': ve[2],
+            'a_pid_x': a_pid[0], 'a_pid_y': a_pid[1], 'a_pid_z': a_pid[2],
+            'aref_x': aref[0], 'aref_y': aref[1], 'aref_z': aref[2],
+            'f_true_x': a_ext_wind[0]*self.MASS,
+            'f_true_y': a_ext_wind[1]*self.MASS,
             'f_true_z': a_ext_wind[2]*self.MASS,
             'f_est_x': f_est_record[0],
             'f_est_y': f_est_record[1],
@@ -136,7 +226,10 @@ class BaseOffboardControl:
             'v_x': cv[0], 'v_y': cv[1], 'v_z': cv[2],
             'q_w': w, 'q_x': x, 'q_y': y, 'q_z': z,
             'pwm_1': cpwm[0], 'pwm_2': cpwm[1], 'pwm_3': cpwm[2], 'pwm_4': cpwm[3]
-        })
+        }
+        if extras:
+            entry.update(extras)
+        self.log_data.append(entry)
 
         elapsed = int(t)
         if elapsed % 15 == 0 and elapsed not in self.printed_times:
@@ -151,32 +244,44 @@ class BaseOffboardControl:
     def get_logged_force(self, a_comp_raw):
         return a_comp_raw * self.MASS
 
-    def save_data(self):
+    def get_params(self):
+        """Return controller-specific parameters for experiment metadata."""
+        return {
+            'dt': str(self.dt),
+            'force_scale': str(self.FORCE_SCALE),
+            'ema_alpha': str(self.EMA_ALPHA),
+        }
+
+    def save_data(self, timestamp=None):
         if not self.log_data: return
         df = pd.DataFrame(self.log_data)
-        csv_name = f"eval_data_VirtualMission_{self.controller_type}_{self.wind_condition}.csv"
-        df.to_csv(os.path.join(self.results_dir, csv_name), index=False)
-        print(f"  [Log] Saved {csv_name}")
+        wind_dir = os.path.join(self.results_dir, self.wind_condition)
+        os.makedirs(wind_dir, exist_ok=True)
+        ts = timestamp or datetime.now().strftime('%Y%m%d_%H%M%S')
+        csv_name = f"{ts}_{self.controller_type}_{self.wind_condition}.csv"
+        csv_path = os.path.join(wind_dir, csv_name)
+        df.to_csv(csv_path, index=False)
+        print(f"  [Log] Saved {os.path.join(self.wind_condition, csv_name)}")
 
 
 # ================== Subclass Controllers ==================
 
 class BaselineController(BaseOffboardControl):
-    def __init__(self, state_cache, wind_condition):
-        super().__init__(state_cache, 'Baseline', wind_condition)
+    def __init__(self, state_cache, wind_condition, altitude=None, results_dir=None):
+        super().__init__(state_cache, 'Baseline', wind_condition, altitude=altitude, results_dir=results_dir)
 
     def compute_control(self, cp, cv, cq, pe, ve, a_ext_wind, a_thrust_kinematic, pref, vref, aref, pwm_mean):
         # Baseline: Ki integral included in a_pid, a_comp = 0
         a_pid = self.Kp * pe + self.Ki * self.pos_err_int + self.Kd * ve
-        return a_pid, np.zeros(3), np.zeros(3)
+        return a_pid, np.zeros(3), np.zeros(3), {}
 
     def get_logged_force(self, a_comp_raw):
         return self.Ki * self.pos_err_int * self.MASS
 
 
 class INDIController(BaseOffboardControl):
-    def __init__(self, state_cache, wind_condition):
-        super().__init__(state_cache, 'INDI', wind_condition)
+    def __init__(self, state_cache, wind_condition, altitude=None, results_dir=None):
+        super().__init__(state_cache, 'INDI', wind_condition, altitude=altitude, results_dir=results_dir)
         self.tau_indi = 0.60  
         self.a_ext_wind_indi = np.zeros(3)
         self.a_comp_indi = np.zeros(3)
@@ -196,13 +301,23 @@ class INDIController(BaseOffboardControl):
         self.a_comp_indi = (1 - alpha_indi) * self.a_comp_indi + alpha_indi * effective_wind
         
         self.a_comp_indi = np.clip(self.a_comp_indi, -8.0, 8.0)
-        
-        return a_pid, self.a_comp_indi, self.a_comp_indi
+
+        extras = {
+            'a_ext_wind_indi_x': self.a_ext_wind_indi[0],
+            'a_ext_wind_indi_y': self.a_ext_wind_indi[1],
+            'a_ext_wind_indi_z': self.a_ext_wind_indi[2],
+        }
+        return a_pid, self.a_comp_indi, self.a_comp_indi, extras
+
+    def get_params(self):
+        p = super().get_params()
+        p.update({'tau_indi': str(self.tau_indi)})
+        return p
 
 
 class L1Controller(BaseOffboardControl):
-    def __init__(self, state_cache, wind_condition):
-        super().__init__(state_cache, 'L1', wind_condition)
+    def __init__(self, state_cache, wind_condition, altitude=None, results_dir=None):
+        super().__init__(state_cache, 'L1', wind_condition, altitude=altitude, results_dir=results_dir)
         # L1 Adaptive parameter tuning
         self.omega_L1 = 2 * np.pi * 0.4
         self.Am_L1 = np.diag([5.0, 5.0, 5.0])
@@ -218,15 +333,28 @@ class L1Controller(BaseOffboardControl):
         self.a_dist_hat += (-self.Gamma_L1 * v_tilde) * self.dt
         alpha_L1 = self.dt * self.omega_L1 / (1 + self.dt * self.omega_L1)
         self.a_comp_l1 = (1 - alpha_L1) * self.a_comp_l1 + alpha_L1 * self.a_dist_hat
-        return a_pid, self.a_comp_l1, self.a_dist_hat
+        extras = {
+            'v_tilde_x': v_tilde[0], 'v_tilde_y': v_tilde[1], 'v_tilde_z': v_tilde[2],
+        }
+        return a_pid, self.a_comp_l1, self.a_dist_hat, extras
+
+    def get_params(self):
+        p = super().get_params()
+        p.update({
+            'omega_L1': str(self.omega_L1),
+            'Am_L1_diag': str(self.Am_L1[0, 0]),
+            'Gamma_L1': str(self.Gamma_L1),
+        })
+        return p
 
 
 class LearningController(BaseOffboardControl):
     """Learning Controller for Neural-Fly and FCML.
     Loads model weights and uses controller-specific hyperparameters.
     """
-    def __init__(self, state_cache, controller_type, wind_condition, ckpt_path):
-        super().__init__(state_cache, controller_type, wind_condition)
+    def __init__(self, state_cache, controller_type, wind_condition, ckpt_path, altitude=None, results_dir=None):
+        super().__init__(state_cache, controller_type, wind_condition, altitude=altitude, results_dir=results_dir)
+        self.ckpt_path = ckpt_path
         self.device = torch.device("cpu")
 
         # Unified PD gains are inherited from BaseOffboardControl
@@ -342,117 +470,338 @@ class LearningController(BaseOffboardControl):
             a_comp_raw = a_comp_raw * (15.0 / acc_norm)
 
         self.a_comp_nn_ema = (1.0 - self.OUTPUT_ALPHA) * self.a_comp_nn_ema + self.OUTPUT_ALPHA * a_comp_raw
-        return a_pid, self.a_comp_nn_ema, a_comp_raw
+        pred_err_np = pred_error.cpu().numpy()[0]
+        extras = {
+            'pred_err_x': pred_err_np[0], 'pred_err_y': pred_err_np[1], 'pred_err_z': pred_err_np[2],
+            'a_hat_norm': norm_a_hat,
+        }
+        return a_pid, self.a_comp_nn_ema, a_comp_raw, extras
+
+    def get_params(self):
+        p = super().get_params()
+        p.update({
+            'R_GAIN': str(self.R_GAIN),
+            'INTENT_LAMBDA': str(self.INTENT_LAMBDA),
+            'TRACK_WEIGHT': str(self.TRACK_WEIGHT),
+            'TARGET_ALPHA': str(self.TARGET_ALPHA),
+            'OUTPUT_ALPHA': str(self.OUTPUT_ALPHA),
+            'LAMBDA_DAMP': str(self.LAMBDA_DAMP),
+            'num_basis': str(self.num_basis),
+            'model_path': os.path.basename(self.ckpt_path),
+        })
+        return p
 
 
-def get_controller(controller_type, state_cache, wind_condition, model_path_override=None):
-    if controller_type == 'Baseline': return BaselineController(state_cache, wind_condition)
-    elif controller_type == 'INDI': return INDIController(state_cache, wind_condition)
-    elif controller_type == 'L1': return L1Controller(state_cache, wind_condition)
-    elif controller_type == 'Neural-Fly': return LearningController(state_cache, 'Neural-Fly', wind_condition, NF_MODEL_PATH)
-    elif controller_type == 'FCML': return LearningController(state_cache, 'FCML', wind_condition, FCML_MODEL_PATH)
+def get_controller(controller_type, state_cache, wind_condition, model_path_override=None, altitude=None, results_dir=None):
+    if controller_type == 'Baseline': return BaselineController(state_cache, wind_condition, altitude=altitude, results_dir=results_dir)
+    elif controller_type == 'INDI': return INDIController(state_cache, wind_condition, altitude=altitude, results_dir=results_dir)
+    elif controller_type == 'L1': return L1Controller(state_cache, wind_condition, altitude=altitude, results_dir=results_dir)
+    elif controller_type == 'Neural-Fly': return LearningController(state_cache, 'Neural-Fly', wind_condition, NF_MODEL_PATH, altitude=altitude, results_dir=results_dir)
+    elif controller_type == 'FCML': return LearningController(state_cache, 'FCML', wind_condition, FCML_MODEL_PATH, altitude=altitude, results_dir=results_dir)
     elif controller_type == 'NoTriplet':
         path = model_path_override or NOTRIPLET_MODEL_PATH
-        return LearningController(state_cache, 'NoTriplet', wind_condition, path)
+        return LearningController(state_cache, 'NoTriplet', wind_condition, path, altitude=altitude, results_dir=results_dir)
     else: raise ValueError(f"Unknown controller: {controller_type}")
 
 
-# ================== MAVSDK Loop ==================
+# ================== MAVSDK Helpers ==================
 
-async def run(args):
-    drone = System()
-    try: await asyncio.wait_for(drone.connect(system_address="udpin://0.0.0.0:14540"), timeout=10.0)
-    except: os._exit(1)
+CONNECT_TIMEOUT = 20.0
+GPS_TIMEOUT     = 20.0
 
-    sc = {'v': np.zeros(3), 'p': np.zeros(3), 'q': np.array([1.0, 0, 0, 0]),
-          'pwm': np.array([0.70581]*4), 'real_pwm': np.array([0.70581]*4)}
 
-    async def u_pv():
-        async for x in drone.telemetry.position_velocity_ned():
-            sc['p'] = np.array([x.position.north_m, x.position.east_m, x.position.down_m])
-            sc['v'] = np.array([x.velocity.north_m_s, x.velocity.east_m_s, x.velocity.down_m_s])
-    async def u_at():
-        async for x in drone.telemetry.attitude_quaternion():
-            sc['q'] = np.array([x.w, x.x, x.y, x.z])
-    async def u_throttle():
+async def try_connect(drone, timeout=CONNECT_TIMEOUT):
+    """Retry MAVSDK connection; returns False on timeout."""
+    deadline = time.time() + timeout
+    last_err = None
+    while time.time() < deadline:
         try:
-            async for hud in drone.telemetry.vfr_hud():
-                sc['real_pwm'] = np.array([hud.throttle / 100.0] * 4)
-        except Exception: pass
+            await asyncio.wait_for(
+                drone.connect(system_address="udpin://0.0.0.0:14540"), timeout=10.0)
+            return True
+        except Exception as e:
+            last_err = e
+            await asyncio.sleep(2.0)
+    print(f"  [ERROR] Connection failed after {timeout}s: {last_err}")
+    return False
 
-    asyncio.ensure_future(u_pv()); asyncio.ensure_future(u_at()); asyncio.ensure_future(u_throttle())
 
+async def wait_for_gps(drone, timeout=GPS_TIMEOUT):
+    """Wait for GPS lock; returns False on timeout."""
     try:
-        await drone.telemetry.set_rate_position_velocity_ned(50.0)
-        await drone.telemetry.set_rate_attitude_quaternion(50.0)
-    except Exception as e:
-        print(f"  [Warning] Could not set telemetry rate: {e}")
-
-    print("  [System] Waiting for GPS lock...")
-    try:
-        async def wait_gps():
+        async def _wait():
             async for h in drone.telemetry.health():
-                if h.is_global_position_ok and h.is_home_position_ok: return
-        await asyncio.wait_for(wait_gps(), timeout=30.0)
-    except: os._exit(1)
+                if h.is_global_position_ok and h.is_home_position_ok:
+                    return
+        await asyncio.wait_for(_wait(), timeout=timeout)
+        return True
+    except asyncio.TimeoutError:
+        return False
 
-    ctrl = None
+
+# ================== MAVSDK Flight Routine ==================
+
+async def run_single(controller, wind, results_dir, round_idx=1,
+                     model_path=None, altitude=None, manage_px4=True):
+    """Run a single 90-second flight with its own PX4 lifecycle.
+
+    Following wara_mission's pattern: start PX4 -> set wind -> connect ->
+    telemetry -> GPS -> offboard -> arm -> fly -> land -> save -> kill PX4.
+    Returns True on success, False on failure.
+    """
+    if altitude is None:
+        altitude = DEFAULT_FLIGHT_ALTITUDE_M
+
+    ts = datetime.now().strftime('%Y%m%d_%H%M%S')
+    alt_z = -altitude  # NED: negative = up
+
+    # All variables referenced in finally must be defined before try
+    px4_proc        = None
+    drone           = None
+    ctrl            = None
+    telemetry_tasks = []
+    success         = False
+
+    print(f"\n{'─'*50}")
+    print(f"  [{ts}] {controller} / {wind} / round {round_idx}")
+    print(f"{'─'*50}")
+
     try:
+        # ---- Phase 1: Start PX4 ----
+        if manage_px4:
+            print("[Phase 1] Starting PX4 SITL...")
+            cleanup_processes()
+            px4_proc = start_px4()
+            print(f"  Waiting {PX4_STARTUP_WAIT}s for PX4 + Gazebo init...")
+            await asyncio.sleep(PX4_STARTUP_WAIT)
+
+        # ---- Phase 2: Set wind ----
+        if manage_px4:
+            print(f"[Phase 2] Setting wind: {wind}")
+            set_wind(wind)
+
+        # ---- Phase 3: Connect + prepare ----
+        print("[Phase 3] Connecting to PX4...")
+        drone = System()
+        if not await try_connect(drone):
+            raise RuntimeError("Cannot connect to PX4")
+
+        # --- Telemetry streams ---
+        sc = {'v': np.zeros(3), 'p': np.zeros(3), 'q': np.array([1.0, 0, 0, 0]),
+              'pwm': np.array([0.70581]*4), 'real_pwm': np.array([0.70581]*4)}
+
+        async def _telemetry_pv():
+            try:
+                async for x in drone.telemetry.position_velocity_ned():
+                    sc['p'] = np.array([x.position.north_m, x.position.east_m, x.position.down_m])
+                    sc['v'] = np.array([x.velocity.north_m_s, x.velocity.east_m_s, x.velocity.down_m_s])
+            except Exception: pass
+        async def _telemetry_att():
+            try:
+                async for x in drone.telemetry.attitude_quaternion():
+                    sc['q'] = np.array([x.w, x.x, x.y, x.z])
+            except Exception: pass
+        async def _telemetry_pwm():
+            try:
+                async for hud in drone.telemetry.vfr_hud():
+                    sc['real_pwm'] = np.array([hud.throttle / 100.0] * 4)
+            except Exception: pass
+
+        telemetry_tasks = [
+            asyncio.ensure_future(_telemetry_pv()),
+            asyncio.ensure_future(_telemetry_att()),
+            asyncio.ensure_future(_telemetry_pwm()),
+        ]
+
+        try:
+            await drone.telemetry.set_rate_position_velocity_ned(50.0)
+            await drone.telemetry.set_rate_attitude_quaternion(50.0)
+        except Exception as e:
+            print(f"  [Warning] Cannot set telemetry rate: {e}")
+
+        # --- Load controller ---
+        print(f"  Loading controller '{controller}'...")
+        ctrl = get_controller(controller, sc, wind,
+                              model_path_override=model_path,
+                              altitude=altitude,
+                              results_dir=results_dir)
+
+        # --- Wait GPS lock ---
+        print("  Waiting for GPS lock...")
+        if not await wait_for_gps(drone):
+            raise RuntimeError("GPS lock timeout")
+        print("  GPS lock acquired.")
+
+        # ---- Phase 4: Offboard + ARM + Fly ----
+        print("  Starting offboard mode...")
         for _ in range(10):
             await drone.offboard.set_position_velocity_acceleration_ned(
-                PositionNedYaw(0.0, 0.0, -1.5, 0.0), VelocityNedYaw(0.0, 0.0, 0.0, 0.0), AccelerationNed(0, 0, 0))
+                PositionNedYaw(0.0, 0.0, alt_z, 0.0),
+                VelocityNedYaw(0.0, 0.0, 0.0, 0.0),
+                AccelerationNed(0.0, 0.0, 0.0))
             await asyncio.sleep(0.05)
 
         await drone.offboard.start()
-        for attempt in range(15):
-            try: await drone.action.arm(); break
-            except:
+
+        print("  Arming...")
+        for _ in range(15):
+            try:
+                await drone.action.arm()
+                break
+            except Exception:
                 await asyncio.sleep(0.4)
                 await drone.offboard.set_position_velocity_acceleration_ned(
-                    PositionNedYaw(0.0, 0.0, -1.5, 0.0), VelocityNedYaw(0.0, 0.0, 0.0, 0.0), AccelerationNed(0, 0, 0))
+                    PositionNedYaw(0.0, 0.0, alt_z, 0.0),
+                    VelocityNedYaw(0.0, 0.0, 0.0, 0.0),
+                    AccelerationNed(0.0, 0.0, 0.0))
         await asyncio.sleep(3)
 
-        print(f"  [System] [{args.controller}] Starting in {args.wind}...")
-        ctrl = get_controller(args.controller, sc, args.wind)
-        st = time.time()
+        print(f"  Starting 90s flight: ctrl={controller}, wind={wind}...")
+        t_start = time.time()
 
-        while (time.time() - st) < 90.0:
+        while (time.time() - t_start) < 90.0:
             now = time.time()
-            roll_d, pitch_d, yaw_d, thrust_norm = ctrl.compute(now - st)
+            roll_d, pitch_d, yaw_d, thrust_norm = ctrl.compute(now - t_start)
             if ctrl.is_finished:
                 print("  [Mission] All waypoints completed.")
                 break
-            try: await drone.offboard.set_attitude(Attitude(roll_d, pitch_d, yaw_d, thrust_norm))
-            except: pass
-            if (time.time() - now) < 0.02:
-                await asyncio.sleep(0.02 - (time.time() - now))
+            try:
+                await drone.offboard.set_attitude(
+                    Attitude(roll_d, pitch_d, yaw_d, thrust_norm))
+            except Exception:
+                pass
+            elapsed = time.time() - now
+            if elapsed < 0.02:
+                await asyncio.sleep(0.02 - elapsed)
+
+        success = True
+        print(f"  Flight finished ({time.time() - t_start:.1f}s).")
 
     except Exception as e:
-        print(f"\n  [ERROR] {e}"); os._exit(1)
+        print(f"\n  [ERROR] {e}")
+        import traceback; traceback.print_exc()
+
     finally:
-        if ctrl is not None: ctrl.save_data()
-        try: await drone.action.land()
-        except: pass
-        os._exit(0)
+        # --- Save data ---
+        if ctrl is not None:
+            ctrl.save_data(timestamp=ts)
+
+        # --- Cancel telemetry ---
+        for t in telemetry_tasks:
+            t.cancel()
+
+        # --- Land ---
+        if drone is not None:
+            try:
+                await drone.action.land()
+                await asyncio.sleep(3)  # give PX4 time to finalise
+            except Exception:
+                pass
+
+        # --- Kill PX4 ---
+        if px4_proc is not None:
+            kill_px4_session(px4_proc)
+            cleanup_processes()
+
+    return success
+
+
+# ================== CLI & Orchestration ==================
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Online mission compare — single or batch flights across "
+                    "controllers × wind conditions.  Each flight manages its "
+                    "own PX4 SITL lifecycle (start → fly → kill).")
+
+    # Controller selection
+    parser.add_argument('--controllers', type=str, nargs='+',
+                        choices=ALL_CONTROLLERS,
+                        help='One or more controllers (e.g. --controllers FCML INDI)')
+    parser.add_argument('--all-controllers', action='store_true',
+                        help='Run all 6 controllers')
+
+    # Wind selection
+    parser.add_argument('--winds', type=str, nargs='+',
+                        choices=list(WIND_PARAMS.keys()),
+                        help='One or more wind conditions (e.g. --winds 70wind 100wind)')
+    parser.add_argument('--all-winds', action='store_true',
+                        help='Run all 5 wind conditions')
+
+    # Other options
+    parser.add_argument('--rounds', type=int, default=1,
+                        help='Repeat each combination N times (default: 1)')
+    parser.add_argument('--model_path', type=str, default=None,
+                        help='Override checkpoint path (for NoTriplet / ablation)')
+    parser.add_argument('--altitude', type=float, default=DEFAULT_FLIGHT_ALTITUDE_M,
+                        help=f'Flight altitude in meters (default: {DEFAULT_FLIGHT_ALTITUDE_M})')
+    parser.add_argument('--results-dir', type=str, default=NORMAL_EVAL_DIR,
+                        help=f'Root output directory (default: results/evaluation/normal)')
+    parser.add_argument('--no-manage-px4', action='store_true',
+                        help='Do not start/stop PX4 (PX4 is already running externally)')
+
+    args = parser.parse_args()
+
+    # ---- Resolve controller list ----
+    if args.all_controllers:
+        controllers = list(ALL_CONTROLLERS)
+    elif args.controllers:
+        controllers = args.controllers
+    else:
+        parser.error("Must specify --controllers or --all-controllers")
+
+    # ---- Resolve wind list ----
+    if args.all_winds:
+        winds = list(WIND_PARAMS.keys())
+    elif args.winds:
+        winds = args.winds
+    else:
+        parser.error("Must specify --winds or --all-winds")
+
+    results_dir = args.results_dir
+    os.makedirs(results_dir, exist_ok=True)
+
+    # ---- Summary ----
+    total_flights = len(winds) * len(controllers) * args.rounds
+    manage_px4 = not args.no_manage_px4
+    print(f"\n{'='*60}")
+    print(f"  Batch experiment: {len(winds)} wind(s) × {len(controllers)} "
+          f"controller(s) × {args.rounds} round(s) = {total_flights} flight(s)")
+    print(f"  PX4 management: {'auto' if manage_px4 else 'manual (--no-manage-px4)'}")
+    print(f"  Output dir: {results_dir}")
+    print(f"{'='*60}")
+
+    # ---- Orchestration loop ----
+    ok_count, fail_count = 0, 0
+    try:
+        for wind in winds:
+            for controller in controllers:
+                for r in range(1, args.rounds + 1):
+                    success = asyncio.run(
+                        run_single(controller, wind, results_dir,
+                                   round_idx=r,
+                                   model_path=args.model_path,
+                                   altitude=args.altitude,
+                                   manage_px4=manage_px4))
+
+                    if success:
+                        ok_count += 1
+                    else:
+                        fail_count += 1
+
+    except KeyboardInterrupt:
+        print(f"\n\n  [ABORT] Interrupted by user.")
+        # Best-effort cleanup on Ctrl-C
+        cleanup_processes()
+
+    # ---- Final summary ----
+    print(f"\n{'='*60}")
+    print(f"  Done: {ok_count} OK, {fail_count} FAIL  (of {total_flights} total)")
+    print(f"  Results saved under: {results_dir}")
+    print(f"{'='*60}")
+
+    return 0 if fail_count == 0 else 1
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser()
-    parser.add_argument('--controller', type=str, required=True, 
-                        choices=['Baseline','INDI','L1','Neural-Fly','FCML','NoTriplet'])
-    parser.add_argument('--wind', type=str, required=True)
-    parser.add_argument('--model_path', type=str, default=None, 
-                        help='Override checkpoint path (useful for custom ablation weights)')
-    parser.add_argument('--force_rerun', action='store_true', help='Force re-run even if data exists')
-    parser.add_argument('--no_force_rerun', dest='force_rerun', action='store_false', help='Skip if data exists')
-    parser.set_defaults(force_rerun=False)
-    args = parser.parse_args()
-    
-    # Fast skip check before starting simulation
-    csv_name = f"eval_data_VirtualMission_{args.controller}_{args.wind}.csv"
-    out_path = os.path.join(EVAL_RESULTS_DIR, csv_name)
-    if not args.force_rerun and os.path.exists(out_path):
-        print(f"  [Log] Skipping {args.controller} in {args.wind} as data already exists.")
-        sys.exit(0)
-        
-    asyncio.run(run(args))
+    sys.exit(main())

@@ -45,33 +45,11 @@ backup_and_copy() {
 write_logger_topics() {
     mkdir -p "$LOG_DIR"
 
-    cat > "$LOG_DIR/logger_topics.txt" << 'EOF'
-# PX4 Logger Topics Override
-# Aligned with logged_topics.cpp modifications
-# interval_ms=0 means full-rate recording
+    install -m 0644 \
+        "$REF_DIR/logger_topics.txt" \
+        "$LOG_DIR/logger_topics.txt"
 
-# ---- Position (~50Hz full-rate) ----
-vehicle_local_position 0
-vehicle_local_position_groundtruth 0
-
-# ---- Attitude (~250Hz full-rate) ----
-vehicle_attitude 0
-vehicle_attitude_groundtruth 0
-
-# ---- Actuator outputs (~400Hz full-rate) ----
-actuator_outputs 0
-actuator_motors 0
-
-# ---- Gyroscope (~1000Hz full-rate) ----
-sensor_gyro 0
-
-# ---- Low-frequency status topics for basic state tracing ----
-vehicle_status 1000
-vehicle_land_detected 1000
-vehicle_control_mode 1000
-EOF
-
-    log "Wrote logger topic override: $LOG_DIR/logger_topics.txt"
+    log "Installed logger topic configuration: $LOG_DIR/logger_topics.txt"
 }
 
 verify_content() {
@@ -107,6 +85,7 @@ require_file "$REF_DIR/CMakeLists.txt"
 require_file "$REF_DIR/windy.world"
 require_file "$REF_DIR/gazebo_dynwind_plugin.cpp"
 require_file "$REF_DIR/gazebo_dynwind_plugin.h"
+require_file "$REF_DIR/logger_topics.txt"
 
 require_file "$PX4_DIR/Tools/simulation/gazebo-classic/setup_gazebo.bash"
 require_file "$PX4_DIR/Tools/simulation/gazebo-classic/sitl_run.sh"

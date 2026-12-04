@@ -1,0 +1,237 @@
+diff -Naur a/Tools/simulation/gazebo-classic/sitl_gazebo-classic/CMakeLists.txt b/Tools/simulation/gazebo-classic/sitl_gazebo-classic/CMakeLists.txt
+--- a/Tools/simulation/gazebo-classic/sitl_gazebo-classic/CMakeLists.txt	2026-07-09 13:43:51.115556204 +0800
++++ b/Tools/simulation/gazebo-classic/sitl_gazebo-classic/CMakeLists.txt	2026-07-09 13:43:51.124556269 +0800
+@@ -372,6 +372,7 @@
+ add_library(gazebo_motor_model SHARED src/gazebo_motor_model.cpp)
+ add_library(gazebo_multirotor_base_plugin SHARED src/gazebo_multirotor_base_plugin.cpp)
+ add_library(gazebo_wind_plugin SHARED src/gazebo_wind_plugin.cpp)
++add_library(gazebo_dynwind_plugin SHARED src/gazebo_dynwind_plugin.cpp)
+ add_library(gazebo_magnetometer_plugin SHARED src/gazebo_magnetometer_plugin.cpp src/geo_mag_declination.cpp)
+ add_library(gazebo_barometer_plugin SHARED src/gazebo_barometer_plugin.cpp)
+ add_library(gazebo_catapult_plugin SHARED src/gazebo_catapult_plugin.cpp)
+@@ -402,6 +403,7 @@
+   gazebo_motor_model
+   gazebo_multirotor_base_plugin
+   gazebo_wind_plugin
++  gazebo_dynwind_plugin
+   gazebo_magnetometer_plugin
+   gazebo_barometer_plugin
+   gazebo_catapult_plugin
+diff -Naur a/Tools/simulation/gazebo-classic/sitl_gazebo-classic/include/gazebo_dynwind_plugin.h b/Tools/simulation/gazebo-classic/sitl_gazebo-classic/include/gazebo_dynwind_plugin.h
+--- a/Tools/simulation/gazebo-classic/sitl_gazebo-classic/include/gazebo_dynwind_plugin.h	1970-01-01 08:00:00.000000000 +0800
++++ b/Tools/simulation/gazebo-classic/sitl_gazebo-classic/include/gazebo_dynwind_plugin.h	2026-07-09 13:43:51.132556326 +0800
+@@ -0,0 +1,74 @@
++#ifndef ROTORS_GAZEBO_PLUGINS_GAZEBO_DYNWIND_PLUGIN_H
++#define ROTORS_GAZEBO_PLUGINS_GAZEBO_DYNWIND_PLUGIN_H
++
++#include <string>
++#include <gazebo/common/common.hh>
++#include <gazebo/common/Plugin.hh>
++#include <gazebo/gazebo.hh>
++#include <gazebo/physics/physics.hh>
++#include <gazebo/transport/transport.hh>
++#include <common.h>
++#include "Wind.pb.h"
++
++namespace gazebo {
++
++typedef const boost::shared_ptr<const physics_msgs::msgs::Wind> WindPtr;
++
++// Default values
++static const std::string kDefaultNamespace = "";
++static const std::string kDefaultFrameId = "world";
++
++// Gust input is an amplitude; time variation uses sin(t).
++
++class GazeboDynWindPlugin : public WorldPlugin {
++ public:
++  GazeboDynWindPlugin()
++      : WorldPlugin(),
++        namespace_(kDefaultNamespace),
++        wind_pub_topic_("world_wind"),
++        // Initialize vectors
++        current_wind_velocity_(ignition::math::Vector3d(0, 0, 0)),
++        mean_wind_velocity_(ignition::math::Vector3d(0, 0, 0)),
++        gust_parameters_(ignition::math::Vector3d(0, 0, 0)),
++        frame_id_(kDefaultFrameId),
++        pub_interval_(0.5),
++        node_handle_(NULL) {}
++
++  virtual ~GazeboDynWindPlugin();
++
++ protected:
++  void Load(physics::WorldPtr world, sdf::ElementPtr sdf);
++  void OnUpdate(const common::UpdateInfo& /*_info*/);
++
++ private:
++  // Callbacks for mean wind and gust parameters
++  void OnMeanWindMsg(ConstWindPtr &_msg);
++  void OnGustParamsMsg(ConstWindPtr &_msg);
++
++  event::ConnectionPtr update_connection_;
++  physics::WorldPtr world_;
++
++  std::string namespace_;
++  std::string frame_id_;
++  std::string wind_pub_topic_;
++
++  double pub_interval_;
++  common::Time last_time_;
++
++  // Subscribers
++  transport::SubscriberPtr mean_wind_sub_;
++  transport::SubscriberPtr gust_params_sub_;
++
++  // Internal state variables
++  ignition::math::Vector3d current_wind_velocity_; // Final output wind velocity V
++  ignition::math::Vector3d mean_wind_velocity_;    // Mean wind velocity (bias)
++  ignition::math::Vector3d gust_parameters_;       // Gust amplitude
++
++  transport::NodePtr node_handle_;
++  transport::PublisherPtr wind_pub_;
++
++  physics_msgs::msgs::Wind wind_msg;
++};
++}
++
++#endif // ROTORS_GAZEBO_PLUGINS_GAZEBO_DYNWIND_PLUGIN_H
+diff -Naur a/Tools/simulation/gazebo-classic/sitl_gazebo-classic/src/gazebo_dynwind_plugin.cpp b/Tools/simulation/gazebo-classic/sitl_gazebo-classic/src/gazebo_dynwind_plugin.cpp
+--- a/Tools/simulation/gazebo-classic/sitl_gazebo-classic/src/gazebo_dynwind_plugin.cpp	1970-01-01 08:00:00.000000000 +0800
++++ b/Tools/simulation/gazebo-classic/sitl_gazebo-classic/src/gazebo_dynwind_plugin.cpp	2026-07-09 13:43:51.130556311 +0800
+@@ -0,0 +1,106 @@
++
++#include "gazebo_dynwind_plugin.h"
++
++namespace gazebo {
++
++GazeboDynWindPlugin::~GazeboDynWindPlugin() {
++}
++
++void GazeboDynWindPlugin::Load(physics::WorldPtr world, sdf::ElementPtr sdf) {
++  world_ = world;
++
++  // 1. Initialize node
++  if (sdf->HasElement("robotNamespace")) {
++    namespace_ = sdf->GetElement("robotNamespace")->Get<std::string>();
++  } else {
++    gzerr << "[gazebo_dynwind_plugin] Please specify a robotNamespace.\n";
++  }
++
++  node_handle_ = transport::NodePtr(new transport::Node());
++  node_handle_->Init(namespace_);
++
++  // 2. Read SDF parameters
++  getSdfParam<std::string>(sdf, "windPubTopic", wind_pub_topic_, wind_pub_topic_);
++  double pub_rate = 2.0;
++  getSdfParam<double>(sdf, "publishRate", pub_rate, pub_rate);
++  pub_interval_ = (pub_rate > 0.0) ? 1/pub_rate : 0.0;
++  getSdfParam<std::string>(sdf, "frameId", frame_id_, frame_id_);
++
++  // 3. Connect update event
++  update_connection_ = event::Events::ConnectWorldUpdateBegin(boost::bind(&GazeboDynWindPlugin::OnUpdate, this, _1));
++
++  // 4. [Publish] Advertise computed wind velocity (for visualization or sensor readback)
++  wind_pub_ = node_handle_->Advertise<physics_msgs::msgs::Wind>("~/" + wind_pub_topic_, 10);
++
++  // 5. [Subscribe] Subscribe to control commands
++  // mean_wind_cmd: receive mean wind velocity (bias)
++  mean_wind_sub_ = node_handle_->Subscribe("~/mean_wind_cmd", &GazeboDynWindPlugin::OnMeanWindMsg, this);
++
++  // gust_params_cmd: receive gust amplitude
++  gust_params_sub_ = node_handle_->Subscribe("~/gust_params_cmd", &GazeboDynWindPlugin::OnGustParamsMsg, this);
++
++#if GAZEBO_MAJOR_VERSION >= 9
++  last_time_ = world_->SimTime();
++#else
++  last_time_ = world_->GetSimTime();
++#endif
++}
++
++void GazeboDynWindPlugin::OnUpdate(const common::UpdateInfo& _info) {
++#if GAZEBO_MAJOR_VERSION >= 9
++  common::Time now = world_->SimTime();
++#else
++  common::Time now = world_->GetSimTime();
++#endif
++  if ((now - last_time_).Double() < pub_interval_ || pub_interval_ == 0.0) {
++    return;
++  }
++  last_time_ = now;
++
++  double t = now.Double();
++
++  // [Core physics] V_total = V_mean + V_gust
++  auto calc_wind_component = [&](double mean_val, double gust_param) {
++      const double gust_amplitude = std::abs(gust_param);
++
++      if (gust_amplitude < 1e-4) {
++          return mean_val;
++      }
++
++      const double gust_component = gust_amplitude * std::sin(t);
++      return mean_val + gust_component;
++  };
++
++  current_wind_velocity_.X() = calc_wind_component(mean_wind_velocity_.X(), gust_parameters_.X());
++  current_wind_velocity_.Y() = calc_wind_component(mean_wind_velocity_.Y(), gust_parameters_.Y());
++  current_wind_velocity_.Z() = calc_wind_component(mean_wind_velocity_.Z(), gust_parameters_.Z());
++
++  // Build and publish message
++  gazebo::msgs::Vector3d* wind_v = new gazebo::msgs::Vector3d();
++  wind_v->set_x(current_wind_velocity_.X());
++  wind_v->set_y(current_wind_velocity_.Y());
++  wind_v->set_z(current_wind_velocity_.Z());
++
++  wind_msg.set_frame_id(frame_id_);
++  wind_msg.set_time_usec(now.Double() * 1e6);
++  wind_msg.set_allocated_velocity(wind_v);
++
++  wind_pub_->Publish(wind_msg);
++}
++
++// [Callback] Mean wind velocity
++void GazeboDynWindPlugin::OnMeanWindMsg(ConstWindPtr &_msg) {
++  mean_wind_velocity_.X() = _msg->linear_velocity().x();
++  mean_wind_velocity_.Y() = _msg->linear_velocity().y();
++  mean_wind_velocity_.Z() = _msg->linear_velocity().z();
++}
++
++// [Callback] Gust parameters
++void GazeboDynWindPlugin::OnGustParamsMsg(ConstWindPtr &_msg) {
++  gust_parameters_.X() = _msg->linear_velocity().x();
++  gust_parameters_.Y() = _msg->linear_velocity().y();
++  gust_parameters_.Z() = _msg->linear_velocity().z();
++}
++
++GZ_REGISTER_WORLD_PLUGIN(GazeboDynWindPlugin);
++}
+diff -Naur a/Tools/simulation/gazebo-classic/sitl_gazebo-classic/worlds/windy.world b/Tools/simulation/gazebo-classic/sitl_gazebo-classic/worlds/windy.world
+--- a/Tools/simulation/gazebo-classic/sitl_gazebo-classic/worlds/windy.world	2026-07-09 13:43:51.120556240 +0800
++++ b/Tools/simulation/gazebo-classic/sitl_gazebo-classic/worlds/windy.world	2026-07-09 13:43:51.127556290 +0800
+@@ -12,22 +12,12 @@
+     <include>
+       <uri>model://asphalt_plane</uri>
+     </include>
+-    <plugin name='wind_plugin' filename='libgazebo_wind_plugin.so'>
++    <!-- Dynamic wind plugin -->
++    <plugin name="gazebo_dynwind_plugin" filename="libgazebo_dynwind_plugin.so">
++      <robotNamespace></robotNamespace>
+       <frameId>base_link</frameId>
+-      <robotNamespace/>
+-      <windVelocityMean>4.0</windVelocityMean>
+-      <windVelocityMax>20.0</windVelocityMax>
+-      <windVelocityVariance>0</windVelocityVariance>
+-      <windDirectionMean>0 1 0</windDirectionMean>
+-      <windDirectionVariance>0</windDirectionVariance>
+-      <windGustStart>0</windGustStart>
+-      <windGustDuration>0</windGustDuration>
+-      <windGustVelocityMean>0</windGustVelocityMean>
+-      <windGustVelocityMax>20.0</windGustVelocityMax>
+-      <windGustVelocityVariance>0</windGustVelocityVariance>
+-      <windGustDirectionMean>1 0 0</windGustDirectionMean>
+-      <windGustDirectionVariance>0</windGustDirectionVariance>
+       <windPubTopic>world_wind</windPubTopic>
++      <publishRate>250.0</publishRate>
+     </plugin>
+     <physics name='default_physics' default='0' type='ode'>
+       <gravity>0 0 -9.8066</gravity>

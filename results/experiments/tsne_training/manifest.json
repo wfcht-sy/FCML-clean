@@ -1,0 +1,34 @@
+{
+  "panels": [
+    {
+      "id": "initial",
+      "title": "Initial",
+      "epoch_text": "Epoch 0"
+    },
+    {
+      "id": "neural_fly_best",
+      "title": "Neural-Fly - Best",
+      "epoch_text": "Epoch 111"
+    },
+    {
+      "id": "no_triplet_intermediate",
+      "title": "No Triplet - Mid",
+      "epoch_text": "Epoch 100"
+    },
+    {
+      "id": "fcml_intermediate",
+      "title": "FCML - Mid",
+      "epoch_text": "Epoch 100"
+    },
+    {
+      "id": "no_triplet_final",
+      "title": "No Triplet - Final",
+      "epoch_text": "Epoch 300"
+    },
+    {
+      "id": "fcml_final",
+      "title": "FCML - Final",
+      "epoch_text": "Epoch 300"
+    }
+  ]
+}

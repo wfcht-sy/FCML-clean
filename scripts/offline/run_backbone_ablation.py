@@ -119,7 +119,7 @@ def print_summary():
         path = os.path.join(ABLATION_DIR, f"curve_{name}.csv")
         marker = "OK" if os.path.exists(path) else "MISSING"
         print(f"  [{marker:7s}]  curve_{name}.csv")
-    print("\n  Next: python scripts/evaluation/plot_backbone_ablation.py")
+    print("\n  Next: bash scripts/run_notriplet_eval.sh")
     print("="*62)
 
 
