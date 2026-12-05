@@ -13,7 +13,7 @@ Here is the file structure:
 ```
 FCML/
 ├── data/
-│   ├── raw_ulgs/               Raw flight logs from SITL simulations
+│   ├── raw_ulgs/               Raw flight logs from simulations
 │   ├── processed/              Processed flight data (generated locally)
 │   └── dtw_triplets/           DTW-aligned training samples (generated locally)
 ├── models/
